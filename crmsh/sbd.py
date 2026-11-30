@@ -695,6 +695,26 @@ class SBDCheckItem(IntEnum):
     DEPRECATED_PROPERTY = auto()
 
 
+class IssueIndexFilter(logging.Filter):
+    """
+    Prepend a running index to the error messages, and to the warning messages
+    when index_warnings is set, so that the summary can tell which issues are
+    fixable by --fix and which are not
+    """
+    def __init__(self):
+        super().__init__()
+        self.index_warnings = False
+        # (index, "error" or "warning") of each indexed message
+        self.issues: list[tuple[int, str]] = []
+
+    def filter(self, record):
+        if record.levelno == logging.ERROR or (record.levelno == logging.WARNING and self.index_warnings):
+            index = len(self.issues) + 1
+            self.issues.append((index, record.levelname.lower()))
+            record.msg = f"[{index}] {record.msg}"
+        return True
+
+
 class SBDConfigChecker:
 
     def __init__(self, quiet=False, fix=False):
@@ -702,6 +722,10 @@ class SBDConfigChecker:
         self.fix = fix
         # set by check_and_fix when a failed check has a fix method
         self.has_fixable_issue = False
+        # (index, "error" or "warning") of the issues, which can or cannot be fixed by --fix
+        self.fixable_issues: list[tuple[int, str]] = []
+        self.manual_issues: list[tuple[int, str]] = []
+        self._issue_index_filter = IssueIndexFilter()
         self.peer_node_list = []
         self.service_disabled_node_list = []
         self.sbd_timeout = SBDTimeout(
@@ -719,7 +743,13 @@ class SBDConfigChecker:
             return CheckResult.WARNING
 
     @staticmethod
-    def log_and_return(check_res: CheckResult, fix_flag: bool = False, fixable: bool = True) -> bool:
+    def log_and_return(
+            check_res: CheckResult,
+            fix_flag: bool = False,
+            fixable: bool = True,
+            fixable_issues: list[tuple[int, str]]|None = None,
+            manual_issues: list[tuple[int, str]]|None = None,
+    ) -> bool:
         if check_res == CheckResult.SKIPPED:
             return True
         if check_res == CheckResult.SUCCESS:
@@ -728,13 +758,30 @@ class SBDConfigChecker:
         cmd = "crm cluster health sbd --fix"
         issue_type = "error" if check_res == CheckResult.ERROR else "warning"
         if not fix_flag and fixable:
-            logger.info(f'Please run "{cmd}" to fix the above {issue_type} on the running cluster')
+            if fixable_issues:
+                logger.info(f'Fixable by "{cmd}": {SBDConfigChecker._format_issue_indexes(fixable_issues)}')
+            else:
+                logger.info(f'Please run "{cmd}" to fix the above {issue_type} on the running cluster')
+        if manual_issues:
+            logger.info(f'Must be fixed manually: {SBDConfigChecker._format_issue_indexes(manual_issues)}')
         if check_res == CheckResult.ERROR:
             logger.error("SBD: Check SBD-related configurations: FAIL.")
             return False
         elif check_res == CheckResult.WARNING:
             logger.info('SBD: Check SBD-related configurations: OK.')
             return True
+
+    @staticmethod
+    def _format_issue_indexes(issues: list[tuple[int, str]]) -> str:
+        """
+        [(1, "warning"), (2, "error"), (3, "error")] -> "WARNING [1], ERROR [2], [3]"
+        """
+        parts = []
+        last_kind = None
+        for index, kind in issues:
+            parts.append(f"[{index}]" if kind == last_kind else f"{kind.upper()} [{index}]")
+            last_kind = kind
+        return ", ".join(parts)
 
     def _check_and_fix_items(self) -> list[tuple]:
         return  [
@@ -932,16 +979,24 @@ class SBDConfigChecker:
             quiet = self.sbd_timeout.quiet
             if not fix_method:
                 self.sbd_timeout.quiet = False
+            issue_count = len(self._issue_index_filter.issues)
+            self._issue_index_filter.index_warnings = fix_method is not None
+            logger.addFilter(self._issue_index_filter)
             try:
                 check_res = check_method()
             finally:
+                logger.removeFilter(self._issue_index_filter)
                 self.sbd_timeout.quiet = quiet
             logger.debug("SBD Checking: %s, result: %s", name, check_res)
             check_res_list[index] = check_res
             if check_res == CheckResult.SUCCESS:
                 continue
+            issues = self._issue_index_filter.issues[issue_count:]
             if fix_method:
                 self.has_fixable_issue = True
+                self.fixable_issues.extend(issues)
+            else:
+                self.manual_issues.extend(issues)
             if ssh_required and not all_nodes_reachable:
                 raise FixAborted(f"Cannot fix {name} issue: {error_msg}")
             elif self.fix and fix_method:
