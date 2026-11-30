@@ -677,7 +677,8 @@ class CheckResult(Enum):
 
 
 class SBDCheckItem(IntEnum):
-    SBD_DISK_METADATA = 0
+    SBD_SYNC_RESOURCE_STARTUP = 0
+    SBD_DISK_METADATA = auto()
     SBD_DEVICE_METADATA_CONSISTENCY = auto()
     SBD_MULTIPATH_CONFIG = auto()
     SBD_WATCHDOG_TIMEOUT = auto()
@@ -738,6 +739,15 @@ class SBDConfigChecker:
     def _check_and_fix_items(self) -> list[tuple]:
         return  [
             # issue name, check method, fix method, SSH required, prerequisites checks
+            # SBD_SYNC_RESOURCE_STARTUP goes first: it has to be fixed before any fix restarts sbd
+            (
+                "SBD_SYNC_RESOURCE_STARTUP",
+                self._check_sbd_sync_resource_startup,
+                self._fix_sbd_sync_resource_startup,
+                False,
+                []
+            ),
+
             (
                 "SBD disk metadata",
                 self._check_sbd_disk_metadata,
@@ -801,7 +811,7 @@ class SBDConfigChecker:
             (
                 "SBD_PACEMAKER",
                 self._check_sbd_pacemaker_in_sysconfig,
-                self._fix_sbd_pacemaker_in_sysconfig,
+                None,
                 False,
                 []
             ),
@@ -1139,17 +1149,35 @@ class SBDConfigChecker:
         )
         return CheckResult.WARNING
 
-    def _fix_sbd_pacemaker_in_sysconfig(self):
-        opts_list = SBDUtils.get_sbd_opts_list()
-        if "-PP" in opts_list:
-            opts_list = ["-P" if opt == "-PP" else opt for opt in opts_list]
-            new_opts_value = shlex.join(opts_list)
-            logger.info("Replacing -PP with -P in SBD_OPTS in %s", SBDManager.SYSCONFIG_SBD)
-            SBDManager.update_sbd_configuration({"SBD_OPTS": new_opts_value})
-            return
+    def _check_sbd_sync_resource_startup(self) -> CheckResult:
+        """
+        SBD_SYNC_RESOURCE_STARTUP, which is enabled by default, should follow SBD_PACEMAKER:
+        - sbd refuses to start when SBD_PACEMAKER is disabled while it is enabled
+        - sbd suggests to enable it when SBD_PACEMAKER is enabled
+        """
+        value = SBDUtils.get_sbd_value_from_config("SBD_SYNC_RESOURCE_STARTUP")
+        sync_enabled = not value or not utils.is_boolean_false(value)
+        if SBDUtils.is_sbd_pacemaker_enabled():
+            if sync_enabled:
+                return CheckResult.SUCCESS
+            self.sbd_timeout.logger.warning(
+                "It's recommended that SBD_SYNC_RESOURCE_STARTUP is set to yes in %s when SBD_PACEMAKER is enabled, now is %s",
+                SBDManager.SYSCONFIG_SBD, value
+            )
+            return CheckResult.WARNING
+        if not sync_enabled:
+            return CheckResult.SUCCESS
+        self.sbd_timeout.logger.error(
+            "It's required that SBD_SYNC_RESOURCE_STARTUP is set to no in %s when SBD_PACEMAKER is disabled, "
+            "now is %s, otherwise sbd.service fails to start",
+            SBDManager.SYSCONFIG_SBD, value or "not set"
+        )
+        return CheckResult.ERROR
 
-        logger.info("Setting SBD_PACEMAKER in %s to yes", SBDManager.SYSCONFIG_SBD)
-        SBDManager.update_sbd_configuration({"SBD_PACEMAKER": "yes"})
+    def _fix_sbd_sync_resource_startup(self):
+        value = "yes" if SBDUtils.is_sbd_pacemaker_enabled() else "no"
+        logger.info("Setting SBD_SYNC_RESOURCE_STARTUP in %s to %s", SBDManager.SYSCONFIG_SBD, value)
+        SBDManager.update_sbd_configuration({"SBD_SYNC_RESOURCE_STARTUP": value})
 
     def _check_sbd_systemd_start_timeout(self) -> CheckResult:
         expected_start_timeout = self.sbd_timeout.sbd_systemd_start_timeout_expected
