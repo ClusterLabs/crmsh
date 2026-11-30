@@ -357,9 +357,9 @@ Feature: configure sbd delay start correctly
     # check sbd disk metadata
     When    Run "sbd -1 15 -4 16 -d /dev/sda1 create" on "hanode1"
     When    Try "crm sbd configure show disk_metadata" on "hanode1"
-    Then    Expected "ERROR: It's required that SBD watchdog timeout(now 15) >= 38" in stderr
+    Then    Expected "It's required that SBD watchdog timeout(now 15) >= 38" in stderr
     When    Try "crm cluster health sbd" on "hanode1"
-    Then    Expected "ERROR: It's required that SBD watchdog timeout(now 15) >= 38" in stderr
+    Then    Expected "It's required that SBD watchdog timeout(now 15) >= 38" in stderr
     When    Run "crm cluster health sbd --fix" on "hanode1"
     Then    Expected "SBD: Check SBD-related configurations: OK." in stdout
     # check SBD_DELAY_START
