@@ -105,16 +105,16 @@ crm(live)# node standby node4
     params portal=192.168.2.108:3260 target=iqn.2008-07.com.suse:disk0
   primitive fs0 Filesystem \
     params device=/dev/disk/by-label/disk0 directory=/disk0 fstype=ext3
-  primitive internal_ip IPaddr params ip=192.168.1.101
+  primitive internal_ip IPaddr2 params ip=192.168.1.101
   primitive apache apache \
     params configfile=/disk0/etc/apache2/site0.conf
-  primitive apcfence stonith:apcsmart \
-    params ttydev=/dev/ttyS0 hostlist="node1 node2" \
+  primitive apcfence stonith:fence_apc_snmp \
+    params ip=192.168.1.200 username=apc password=secret pcmk_host_map="node1:1;node2:2" \
     op start timeout=60s
   primitive pingd ocf:pacemaker:ping \
     params name=pingd dampen=5s multiplier=100 host_list="r1 r2"
   #
-  # monitor apache and the UPS
+  # monitor apache and the fence device
   #
   monitor apache 60s:30s
   monitor apcfence 120m:60s
@@ -247,7 +247,7 @@ crm(test-2)configure# commit
 ...............
 
 [[topics.TimeoutFormulas,Timeout formulas]]
-=== TimeoutFormulas
+=== Timeout formulas
 
 A healthy cluster, especially one that uses SBD for fencing, needs several
 timeouts that are consistent with each other. `crm cluster init` sets them
@@ -306,7 +306,7 @@ failures.
 ...............
 `TimeoutSec` of the sbd.service systemd unit:
 ...............
-  TimeoutSec >= max(1min30s, 1.2 * SBD_DELAY_START)
+  TimeoutSec >= max(DefaultTimeoutStartSec, 1.2 * SBD_DELAY_START)
 ...............
 .Pacemaker related timeouts
 `fencing-watchdog-timeout`: (only for diskless SBD)
@@ -346,6 +346,10 @@ failures.
 
 `servant_restart_interval`::
   Option `-t` in `SBD_OPTS` of `/etc/sysconfig/sbd`; the default is 5s.
+
+`DefaultTimeoutStartSec`::
+  The default start timeout of systemd, normally 1min30s, see
+  `systemctl show -p DefaultTimeoutStartUSec`.
 
 `SCSI_timeout`::
   `/sys/block/<sdX>/device/timeout`, where `<sdX>` is the SBD device.
@@ -487,7 +491,7 @@ After editing the file, use `show` again to display the
 configuration:
 ...............
 crm(live)configure template# show
-primitive virtual-ip IPaddr \
+primitive virtual-ip IPaddr2 \
     params ip=192.168.1.101
 primitive apache apache \
     params configfile="/etc/apache2/httpd.conf"
@@ -517,7 +521,7 @@ node kvm-c
 primitive apache apache \
     params configfile="/etc/apache2/httpd.conf" \
     op monitor interval=120s timeout=60s
-primitive virtual-ip IPaddr \
+primitive virtual-ip IPaddr2 \
     params ip=192.168.1.101
 group websvc apache virtual-ip
 ...............
@@ -545,7 +549,7 @@ node kvm-c
 primitive apache apache \
     params configfile="/etc/apache2/httpd.conf" \
     op monitor interval=120s timeout=60s
-primitive intranet-ip IPaddr \
+primitive intranet-ip IPaddr2 \
     params ip=192.168.1.101
 group websvc apache intranet-ip
 location websvc-pref websvc 100: kvm-b
@@ -1560,7 +1564,7 @@ remove <linknumber>
 This level is for management of shadow CIBs. It is available both
 at the top level and the `configure` level.
 
-All the commands are implemented using `cib_shadow(8)` and the
+All the commands are implemented using `crm_shadow(8)` and the
 `CIB_shadow` environment variable. The user prompt always
 includes the name of the currently active shadow or the live CIB.
 
@@ -1610,7 +1614,7 @@ diff
 At times it may be useful to create a shadow file from the
 existing CIB. The CIB may be specified as file or as a PE input
 file number. The shell will look up files in the local directory
-first and then in the PE directory (typically `/var/lib/pengine`).
+first and then in the PE directory (typically `/var/lib/pacemaker/pengine`).
 Once the CIB file is found, it is copied to a shadow and this
 shadow is immediately available for use at both `configure` and
 `cibstatus` levels.
@@ -2119,7 +2123,7 @@ of trace files can grow very quickly.
 
 If no operation name is given, crmsh will attempt to trace all
 operations for the RA. This includes any configured operations, start
-and stop as well as promote/demote for multistate resources.
+and stop as well as promote/demote for promotable clones.
 
 To trace the probe operation which exists for all resources, either
 set a trace for `monitor` with interval `0`, or use `probe` as the
@@ -2218,7 +2222,7 @@ in maintenance mode and restarting
 
 Configure the SBD daemon for both disk-based and disk-less mode.
 
-Main functionailities include:
+Main functionalities include:
 - Show configured disk metadata
 - Show disk backstore timeout values, only when SBD_PACEMAKER is disabled
 - Show contents of /etc/sysconfig/sbd
@@ -3004,7 +3008,7 @@ The `clone` command creates a resource clone. It may contain a
 single primitive resource or one group of resources.
 
 +Promotable clones+ are clone resources with the +promotable=true+ meta-attribute for the given promotable resources.
-It's used to deprecate the master-slave resources.
+They replace the former master/slave resources.
 
 Usage:
 ...............
@@ -3636,8 +3640,8 @@ Operation attributes which are not recognized are saved as
 instance attributes of that operation. A typical example is
 +OCF_CHECK_LEVEL+.
 
-For multistate resources, roles are specified as +role=<role>+.
-The +Master/Slave+ resources are deprecated and replaced by +Promoted/Unpromoted+ promotable resources if desired.
+For promotable clones, roles are specified as +role=<role>+, where
+the role is +Promoted+ or +Unpromoted+.
 
 A template may be defined for resources which are of the same
 type and which share most of the configuration. See
@@ -3673,8 +3677,8 @@ op_type :: start | stop | monitor
 ...............
 Example:
 ...............
-primitive apcfence stonith:apcsmart \
-  params ttydev=/dev/ttyS0 hostlist="node1 node2" \
+primitive apcfence stonith:fence_apc_snmp \
+  params ip=192.168.1.200 username=apc password=secret pcmk_host_map="node1:1;node2:2" \
   op start timeout=60s \
   op monitor interval=30m timeout=60s
 
@@ -3935,7 +3939,7 @@ granted to a site, thus allowing resources to run there.
 The +loss-policy+ attribute specifies what happens to the
 resource (or resources) if the ticket is revoked. The default is
 either +stop+ or +demote+ depending on whether a resource is
-multi-state.
+promotable.
 
 See also the <<cmdhelp.site.ticket,`site`>> set of commands.
 
@@ -3963,7 +3967,7 @@ are specified, tests are run on all known nodes.
 The order of resources is significant: it is assumed that later
 resources depend on earlier ones.
 
-If a resource is multi-state, it is assumed that the role on
+If a resource is promotable, it is assumed that the role on
 which later resources depend is Promoted.
 
 Tests are run sequentially to prevent running the same resource
@@ -4489,9 +4493,9 @@ op <operation> <resource> <exit_code> [<op_status>] [<node>]
 
 operation :: probe | monitor[:<n>] | start | stop |
    promote | demote | notify | migrate_to | migrate_from
-exit_code :: <rc> | success | generic | args |
+exit_code :: <rc> | success | unknown | args |
    unimplemented | perm | installed | configured | not_running |
-   master | failed_master
+   promoted | failed_promoted
 op_status :: pending | done | cancelled | timeout | notsupported | error
 
 n :: the monitor interval in seconds; if omitted, the first
@@ -4500,7 +4504,7 @@ rc :: numeric exit code in range 0..9
 ...............
 Example:
 ...............
-op start d1 kvm-b generic
+op start d1 kvm-b unknown
 op start d1 kvm-b 1
 op monitor d1 kvm-b not_running
 op stop d1 kvm-b 0 timeout
@@ -5156,9 +5160,9 @@ This command invokes `crm_simulate(8)` in background.
 The +showdot+ subcommand runs graphviz (`dotty`) to display a
 graphical representation of the +.dot+ file which has been
 included in the report. Essentially, it shows the calculation
-produced by `pengine` which is installed on the node where the
+produced by `pacemaker-schedulerd` which is installed on the node where the
 report was produced. In optimal case this output should not
-differ from the one produced by the locally installed `pengine`.
+differ from the one produced by the locally installed `pacemaker-schedulerd`.
 
 The `log` subcommand shows the full log for the duration of the
 transition.
@@ -5301,7 +5305,7 @@ and many OTHERS
 
 SEE ALSO
 --------
-crm_resource(8), crm_attribute(8), crm_mon(8), cib_shadow(8),
+crm_resource(8), crm_attribute(8), crm_mon(8), crm_shadow(8),
 dotty(1), crm_simulate(8), cibadmin(8)
 
 
@@ -5309,6 +5313,7 @@ COPYING
 -------
 Copyright \(C) 2008-2013 Dejan Muhamedagic.
 Copyright \(C) 2013 Kristoffer Gronlund.
+Copyright \(C) 2013-2026 SUSE LLC and contributors.
 
 Free use of this software is granted under the terms of the GNU General Public License (GPL).
 
