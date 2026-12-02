@@ -23,12 +23,16 @@ RE_SECTION_TITLE = re.compile('^=')
 RE_ANCHOR_OR_SECTION_TITLE=re.compile(r'^(?:\[\[.*]]$|=)')
 RE_INCLUDE_DIRECTIVE = re.compile(r'^include::(.*)\[]\s*$')
 
+TAG_COMMAND_LINE = 'topics.CommandLine'
+
 TAG_EXCLUDES = {
     'cmdhelp.root.report',
 }
 
 
 def extract_command(tag: str, crm_bin: str) -> typing.Sequence[str]:
+    if tag == TAG_COMMAND_LINE:
+        return [sys.executable, crm_bin, "--help"]
     found = RE_TAG.match(tag)
     if not found:
         raise RuntimeError(f'Invalid tag {tag}')
