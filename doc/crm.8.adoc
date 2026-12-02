@@ -48,60 +48,9 @@ on the same line. It is possible to use a continuation character (+\+)
 to write one command in two or more lines. The continuation character
 is commonly used when displaying configurations.
 
-[[topics.CommandLine,Command line options]]
-OPTIONS
--------
-*-f, --file*='FILE'::
-    Load commands from the given file. If a dash +-+ is used in place
-    of a file name, `crm` will read commands from the shell standard
-    input (`stdin`).
-
-*-c, --cib*='CIB'::
-    Start the session using the given shadow CIB file.
-    Equivalent to +cib use <CIB>+.
-
-*-D, --display=*'OUTPUT_TYPE'::
-    Choose one of the output options: +plain+, +color-always+, +color+,
-    or +uppercase+. The default is +color+ if the terminal emulation
-    supports colors. Otherwise, +plain+ is used.
-
-*-F, --force*::
-    Make `crm` proceed with applying changes where it would normally
-    ask the user to confirm before proceeding, or the operation risks
-    interfering HA protection. This option is intended primarily for
-    scripts and must be used with care
-
-*-w, --wait*::
-    Make `crm` wait for the cluster transition to finish (for the
-    changes to take effect) after each processed line.
-
-*-H, --history*='DIR|FILE|SESSION'::
-    A directory or file containing a cluster report to load
-    into the `history` commands, or the name of a previously
-    saved history session.
-
-*-h, --help*::
-    Print help page.
-
-*--version*::
-    Print crmsh version and build information (Mercurial Hg changeset
-    hash).
-
-*-d, --debug*::
-    Print verbose debugging information.
-
-*-R, --regression-tests*::
-    Enables extra verbose trace logging used by the regression
-    tests. Logs all external calls made by crmsh.
-
-*--scriptdir*='DIR'::
-    Extra directory where crm looks for cluster scripts, or a list of
-    directories separated by semi-colons (e.g. +/dir1;/dir2;etc.+).
-
-*-o, --opt*='OPTION=VALUE'::
-     Set crmsh option temporarily. If the options are saved using
-     +options save+ then the value passed here will also be saved.
-     Multiple options can be set by using +-o+ multiple times.
+[[topics.CommandLine,Command line options,From Code]]
+== OPTIONS
+See "crm --help" for the list of command line options.
 
 [[topics.Introduction,Introduction]]
 == Introduction
