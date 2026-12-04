@@ -84,8 +84,7 @@ OPTIONS
     Print help page.
 
 *--version*::
-    Print crmsh version and build information (Mercurial Hg changeset
-    hash).
+    Print crmsh version.
 
 *-d, --debug*::
     Print verbose debugging information.
@@ -1611,7 +1610,7 @@ remove <linknumber>
 This level is for management of shadow CIBs. It is available both
 at the top level and the `configure` level.
 
-All the commands are implemented using `cib_shadow(8)` and the
+All the commands are implemented using `crm_shadow(8)` and the
 `CIB_shadow` environment variable. The user prompt always
 includes the name of the currently active shadow or the live CIB.
 
@@ -1661,7 +1660,7 @@ diff
 At times it may be useful to create a shadow file from the
 existing CIB. The CIB may be specified as file or as a PE input
 file number. The shell will look up files in the local directory
-first and then in the PE directory (typically `/var/lib/pengine`).
+first and then in the PE directory (typically `/var/lib/pacemaker/pengine`).
 Once the CIB file is found, it is copied to a shadow and this
 shadow is immediately available for use at both `configure` and
 `cibstatus` levels.
@@ -4540,9 +4539,9 @@ op <operation> <resource> <exit_code> [<op_status>] [<node>]
 
 operation :: probe | monitor[:<n>] | start | stop |
    promote | demote | notify | migrate_to | migrate_from
-exit_code :: <rc> | success | generic | args |
+exit_code :: <rc> | success | unknown | args |
    unimplemented | perm | installed | configured | not_running |
-   master | failed_master
+   promoted | failed_promoted
 op_status :: pending | done | cancelled | timeout | notsupported | error
 
 n :: the monitor interval in seconds; if omitted, the first
@@ -4551,7 +4550,7 @@ rc :: numeric exit code in range 0..9
 ...............
 Example:
 ...............
-op start d1 kvm-b generic
+op start d1 kvm-b unknown
 op start d1 kvm-b 1
 op monitor d1 kvm-b not_running
 op stop d1 kvm-b 0 timeout
@@ -5207,9 +5206,9 @@ This command invokes `crm_simulate(8)` in background.
 The +showdot+ subcommand runs graphviz (`dotty`) to display a
 graphical representation of the +.dot+ file which has been
 included in the report. Essentially, it shows the calculation
-produced by `pengine` which is installed on the node where the
+produced by `pacemaker-schedulerd` which is installed on the node where the
 report was produced. In optimal case this output should not
-differ from the one produced by the locally installed `pengine`.
+differ from the one produced by the locally installed `pacemaker-schedulerd`.
 
 The `log` subcommand shows the full log for the duration of the
 transition.
@@ -5352,7 +5351,7 @@ and many OTHERS
 
 SEE ALSO
 --------
-crm_resource(8), crm_attribute(8), crm_mon(8), cib_shadow(8),
+crm_resource(8), crm_attribute(8), crm_mon(8), crm_shadow(8),
 dotty(1), crm_simulate(8), cibadmin(8)
 
 
