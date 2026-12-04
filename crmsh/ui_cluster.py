@@ -901,7 +901,9 @@ to get the geo cluster configuration.""",
                     logger.error('%s', e)
                     logger.error('SBD: Check SBD-related configurations: FAIL.')
                     return False
-                return sbd.SBDConfigChecker.log_and_return(result, fix, checker.has_fixable_issue)
+                return sbd.SBDConfigChecker.log_and_return(
+                    result, fix, checker.has_fixable_issue, checker.fixable_issues, checker.manual_issues
+                )
 
             case 'sles16':
                 try:

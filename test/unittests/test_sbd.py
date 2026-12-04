@@ -1,3 +1,4 @@
+import logging
 import unittest
 from unittest.mock import patch, MagicMock, call, Mock
 from crmsh.sbd import SBDUtils, SBDManager
@@ -701,6 +702,135 @@ class TestSBDConfigChecker(unittest.TestCase):
     def test_log_and_return_warning(self, mock_logger_info):
         self.assertTrue(self.instance_check.log_and_return(sbd.CheckResult.WARNING, fix_flag=True))
         mock_logger_info.assert_called_once_with("SBD: Check SBD-related configurations: OK.")
+
+    @patch('logging.Logger.info')
+    @patch('logging.Logger.error')
+    def test_log_and_return_error_with_indexes(self, mock_logger_error, mock_logger_info):
+        self.assertFalse(self.instance_check.log_and_return(
+            sbd.CheckResult.ERROR,
+            fixable_issues=[(1, "warning"), (2, "error")],
+            manual_issues=[(3, "error"), (4, "error")],
+        ))
+        mock_logger_info.assert_has_calls([
+            call('Fixable by "crm cluster health sbd --fix": warning 1, error 2'),
+            call('Must be fixed manually: error 3, 4'),
+        ])
+        self.assertEqual(mock_logger_info.call_count, 2)
+        mock_logger_error.assert_called_once_with("SBD: Check SBD-related configurations: FAIL.")
+
+    @patch('logging.Logger.info')
+    @patch('logging.Logger.error')
+    def test_log_and_return_error_with_indexes_fix_flag(self, mock_logger_error, mock_logger_info):
+        self.assertFalse(self.instance_check.log_and_return(
+            sbd.CheckResult.ERROR, fix_flag=True, fixable_issues=[(1, "error")], manual_issues=[(2, "error")]
+        ))
+        mock_logger_info.assert_called_once_with('Must be fixed manually: error 2')
+        mock_logger_error.assert_called_once_with("SBD: Check SBD-related configurations: FAIL.")
+
+    @patch('logging.Logger.info')
+    @patch('logging.Logger.error')
+    def test_log_and_return_error_manual_only(self, mock_logger_error, mock_logger_info):
+        self.assertFalse(self.instance_check.log_and_return(
+            sbd.CheckResult.ERROR, fixable=False, manual_issues=[(1, "error")]
+        ))
+        mock_logger_info.assert_called_once_with('Must be fixed manually: error 1')
+
+    @patch('logging.Logger.info')
+    def test_log_and_return_warning_with_indexes(self, mock_logger_info):
+        self.assertTrue(self.instance_check.log_and_return(
+            sbd.CheckResult.WARNING, fixable_issues=[(1, "warning")]
+        ))
+        mock_logger_info.assert_has_calls([
+            call('Fixable by "crm cluster health sbd --fix": warning 1'),
+            call('SBD: Check SBD-related configurations: OK.'),
+        ])
+
+    def test_format_issue_indexes(self):
+        for issues, expected in (
+            ([(1, "error")], "error 1"),
+            ([(1, "error"), (2, "error")], "error 1, 2"),
+            ([(1, "warning")], "warning 1"),
+            ([(1, "warning"), (2, "error"), (3, "error")], "warning 1, error 2, 3"),
+            ([(1, "error"), (2, "warning"), (3, "error")], "error 1, warning 2, error 3"),
+        ):
+            with self.subTest(issues=issues):
+                self.assertEqual(sbd.SBDConfigChecker._format_issue_indexes(issues), expected)
+
+    def test_issue_index_filter(self):
+        def make_records():
+            return [
+                logging.LogRecord("crmsh.sbd", level, __file__, 1, "msg %s", ("arg",), None)
+                for level in (logging.ERROR, logging.WARNING, logging.INFO, logging.ERROR)
+            ]
+
+        filter_inst = sbd.IssueIndexFilter()
+        records = make_records()
+        for record in records:
+            self.assertTrue(filter_inst.filter(record))
+        self.assertEqual(
+            [record.getMessage() for record in records],
+            ["1: msg arg", "msg arg", "msg arg", "2: msg arg"]
+        )
+        self.assertEqual(filter_inst.issues, [(1, "error"), (2, "error")])
+
+        filter_inst = sbd.IssueIndexFilter()
+        filter_inst.index_warnings = True
+        records = make_records()
+        for record in records:
+            self.assertTrue(filter_inst.filter(record))
+        self.assertEqual(
+            [record.getMessage() for record in records],
+            ["1: msg arg", "2: msg arg", "msg arg", "3: msg arg"]
+        )
+        self.assertEqual(filter_inst.issues, [(1, "error"), (2, "warning"), (3, "error")])
+
+    @patch("crmsh.watchdog.Watchdog.warn_if_using_softdog")
+    @patch('crmsh.sbd.SBDManager.warn_diskless_sbd')
+    @patch('crmsh.utils.list_cluster_nodes_except_me')
+    @patch('crmsh.utils.check_all_nodes_reachable')
+    @patch('crmsh.sbd.SBDUtils.diskbased_sbd_configured', new=Mock(return_value=True))
+    @patch('crmsh.sbd.ServiceManager')
+    def test_check_and_fix_issue_indexes(self, mock_service_manager, mock_check_all_nodes_reachable, mock_list_cluster_nodes_except_me, mock_warn_diskless_sbd, mock_warn_if_using_softdog):
+        mock_service_manager.return_value.service_is_active = Mock(return_value=True)
+        self.instance_check._check_config_consistency = Mock(return_value=True)
+        self.instance_check.sbd_timeout._load_configurations_from_runtime = Mock()
+        self.instance_check._get_current_terms = Mock(side_effect=self.fake_get_current_terms(self.instance_check))
+
+        def fixable_warning_check():
+            sbd.logger.warning("fixable warning")
+            return sbd.CheckResult.WARNING
+
+        def fixable_error_check():
+            sbd.logger.error("fixable error")
+            return sbd.CheckResult.ERROR
+
+        def manual_check():
+            sbd.logger.error("manual error a")
+            sbd.logger.warning("manual warning")
+            sbd.logger.error("manual error b")
+            return sbd.CheckResult.ERROR
+
+        self.instance_check._check_and_fix_items = Mock(return_value=[
+            ("fixable warning item", fixable_warning_check, Mock(), False, []),
+            ("ok item", Mock(return_value=sbd.CheckResult.SUCCESS), Mock(), False, []),
+            ("fixable error item", fixable_error_check, Mock(), False, []),
+            ("manual item", manual_check, None, False, []),
+        ])
+
+        with self.assertLogs("crmsh.sbd", level="WARNING") as logs:
+            res = self.instance_check.check_and_fix()
+
+        self.assertEqual(res, sbd.CheckResult.ERROR)
+        self.assertEqual(logs.output, [
+            "WARNING:crmsh.sbd:1: fixable warning",
+            "ERROR:crmsh.sbd:2: fixable error",
+            "ERROR:crmsh.sbd:3: manual error a",
+            "WARNING:crmsh.sbd:manual warning",
+            "ERROR:crmsh.sbd:4: manual error b",
+        ])
+        self.assertEqual(self.instance_check.fixable_issues, [(1, "warning"), (2, "error")])
+        self.assertEqual(self.instance_check.manual_issues, [(3, "error"), (4, "error")])
+        self.assertTrue(self.instance_check.has_fixable_issue)
 
     @patch('crmsh.sbd.utils.get_all_configured_deprecated_properties')
     @patch('crmsh.sbd.utils.DeprecatedTermTranslator')
