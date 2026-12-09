@@ -583,6 +583,47 @@ class TestBootstrap(unittest.TestCase):
     Unitary tests for crmsh/bootstrap.py
     """
 
+    @mock.patch('crmsh.bootstrap.wait_for_cluster')
+    @mock.patch('crmsh.bootstrap.start_pacemaker', return_value=True)
+    @mock.patch('crmsh.bootstrap.invoke')
+    @mock.patch('crmsh.bootstrap.ShellUtils')
+    @mock.patch('crmsh.bootstrap.ServiceManager')
+    @mock.patch('crmsh.bootstrap.logger')
+    @mock.patch('crmsh.bootstrap._global_variables')
+    def test_init_cluster_local_hawk_service(self, mock_globals, mock_logger,
+                                           mock_service_manager, mock_shell,
+                                           mock_invoke, mock_start, mock_wait):
+        mock_globals.default_ip_list = ['192.0.2.1']
+        mock_globals.args.type = 'join'
+        mock_shell.return_value.get_stdout.return_value = (0, 'hacluster P')
+        manager = mock_service_manager.return_value
+        manager.service_is_active.return_value = False
+        cases = [
+            ({'hawk-apiserver.service'}, 'hawk-apiserver.service', []),
+            ({'hawk-apiserver.service', 'hawk.service', 'hawk-backend.service'},
+             'hawk-apiserver.service', ['hawk.service', 'hawk-backend.service']),
+            ({'hawk.service'}, 'hawk.service', []),
+            (set(), None, []),
+        ]
+        for available, selected, stopped in cases:
+            with self.subTest(available=available):
+                manager.reset_mock()
+                mock_logger.reset_mock()
+                manager.service_is_available.side_effect = lambda service: service in available
+                bootstrap.init_cluster_local()
+                expected_calls = [mock.call.stop_service(service, disable=True)
+                                  for service in stopped]
+                if selected:
+                    expected_calls.append(mock.call.start_service(selected, enable=True))
+                    mock_logger.warning.assert_not_called()
+                else:
+                    mock_logger.warning.assert_called_once_with(
+                        'Hawk not installed - not configuring web management interface.')
+                self.assertEqual([
+                    call for call in manager.mock_calls
+                    if call[0] in ('stop_service', 'start_service')
+                ], expected_calls)
+
     @classmethod
     def setUpClass(cls):
         """
@@ -2148,11 +2189,13 @@ class TestValidation(unittest.TestCase):
         mock_active.assert_has_calls([
             mock.call("corosync-qdevice.service", remote_addr=None),
             mock.call("corosync.service", remote_addr=None),
+            mock.call("hawk-apiserver.service", remote_addr=None),
             mock.call("hawk.service", remote_addr=None),
             ])
         mock_status.assert_has_calls([
             mock.call('Stopping and disable %s on node %s', 'corosync-qdevice.service', 'node1'),
             mock.call('Stopping and disable %s on node %s', 'corosync.service', 'node1'),
+            mock.call('Stopping and disable %s on node %s', 'hawk-apiserver.service', 'node1'),
             mock.call('Stopping and disable %s on node %s', 'hawk.service', 'node1'),
             mock.call('Disable %s on node %s', 'pacemaker.service', 'node1'),
             mock.call('Disable %s on node %s', 'sbd.service', 'node1'),
@@ -2160,6 +2203,7 @@ class TestValidation(unittest.TestCase):
         mock_stop.assert_has_calls([
             mock.call("corosync-qdevice.service", disable=True, remote_addr=None),
             mock.call("corosync.service", disable=True, remote_addr=None),
+            mock.call("hawk-apiserver.service", disable=True, remote_addr=None),
             mock.call("hawk.service", disable=True, remote_addr=None),
             ])
 
