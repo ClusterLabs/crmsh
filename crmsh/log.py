@@ -389,6 +389,14 @@ class LoggerUtils(object):
             with self.only_file():
                 self.logger.log(level, msg)
 
+    def log_formula(self, name, formula, result, **inputs):
+        """
+        Record the formula applied to calculate a value, only to the log file
+        """
+        args = ", ".join(f"{k}={v}" for k, v in inputs.items())
+        msg = f"Formula for {name}: {formula} = {result}"
+        self.log_only_to_file(f"{msg} ({args})" if args else msg)
+
     @contextmanager
     def buffer(self):
         """

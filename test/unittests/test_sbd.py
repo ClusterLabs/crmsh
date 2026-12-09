@@ -333,8 +333,9 @@ class TestSBDTimeout(unittest.TestCase):
     def test_get_sbd_watchdog_timeout_from_disk_sbd_pacemaker_enabled(self):
         self.assertIsNone(sbd.SBDTimeout.get_sbd_watchdog_timeout_from_disk("/dev/mapper/mpatha"))
 
+    @patch('crmsh.sbd.logger_utils.log_formula')
     @patch('crmsh.sbd.SBDTimeout.get_sbd_watchdog_timeout_from_disk')
-    def test_adjust_sbd_watchdog_timeout_with_disk_backstore(self, mock_from_disk):
+    def test_adjust_sbd_watchdog_timeout_with_disk_backstore(self, mock_from_disk, mock_log_formula):
         inst = sbd.SBDTimeout(diskless_sbd=False, quiet=True)
         inst.sbd_devices = ["/dev/sda1"]
         inst.sbd_watchdog_timeout = 5
@@ -344,6 +345,10 @@ class TestSBDTimeout(unittest.TestCase):
 
         self.assertEqual(inst.sbd_watchdog_timeout, 38)
         mock_from_disk.assert_called_once_with("/dev/sda1")
+        mock_log_formula.assert_called_once_with(
+            "SBD watchdog timeout", "max(watchdog_timeout, disk backstore timeout)", 38,
+            watchdog_timeout=5, backstore_timeout=38
+        )
 
     @patch('crmsh.qdevice.QDevice.get_qdevice_sync_timeout')
     @patch('crmsh.sbd.ServiceManager')
@@ -504,22 +509,32 @@ class TestSBDTimeout(unittest.TestCase):
         self.assertTrue(sbd.SBDTimeout.is_fencing_watchdog_timeout_valid("fencing-watchdog-timeout", -2))
         mock_logger_warning.assert_called_once()
 
+    @patch('crmsh.sbd.logger_utils.log_formula')
     @patch('crmsh.corosync.token_and_consensus_timeout')
-    def test_get_sbd_delay_start_expected_diskbased(self, mock_token_and_consensus_timeout):
+    def test_get_sbd_delay_start_expected_diskbased(self, mock_token_and_consensus_timeout, mock_log_formula):
         inst = sbd.SBDTimeout(diskless_sbd=False, quiet=False)
         inst.disk_based = True
         inst.pcmk_delay_max = 10
         inst.sbd_msgwait = 5
         mock_token_and_consensus_timeout.return_value = 10
         self.assertEqual(inst.get_sbd_delay_start_expected(), 25)
+        mock_log_formula.assert_called_once_with(
+            "SBD_DELAY_START", "token + consensus + pcmk_delay_max + msgwait", 25,
+            token_and_consensus=10, pcmk_delay_max=10, msgwait=5
+        )
 
+    @patch('crmsh.sbd.logger_utils.log_formula')
     @patch('crmsh.corosync.token_and_consensus_timeout')
-    def test_get_sbd_delay_start_expected_diskless(self, mock_token_and_consensus_timeout):
+    def test_get_sbd_delay_start_expected_diskless(self, mock_token_and_consensus_timeout, mock_log_formula):
         inst = sbd.SBDTimeout(diskless_sbd=True, quiet=False)
         inst.disk_based = False
         inst.sbd_watchdog_timeout = 5
         mock_token_and_consensus_timeout.return_value = 10
         self.assertEqual(inst.get_sbd_delay_start_expected(), 20)
+        mock_log_formula.assert_called_once_with(
+            "SBD_DELAY_START", "token + consensus + 2*SBD_WATCHDOG_TIMEOUT", 20,
+            token_and_consensus=10, SBD_WATCHDOG_TIMEOUT=5
+        )
 
     @patch('crmsh.sbd.SBDTimeout.get_fencing_timeout_expected')
     @patch('crmsh.sbd.SBDTimeout._load_configurations_from_runtime')
@@ -530,15 +545,22 @@ class TestSBDTimeout(unittest.TestCase):
         mock_load_configurations_from_runtime.assert_called_once()
         mock_get_sbd_delay_start_expected.assert_called_once()
 
+    @patch('crmsh.sbd.logger_utils.log_formula')
     @patch('logging.Logger.debug')
     @patch('crmsh.corosync.token_and_consensus_timeout')
-    def test_get_fencing_timeout_expected_diskbased(self, mock_token_and_consensus_timeout, mock_logger_debug):
+    def test_get_fencing_timeout_expected_diskbased(
+            self, mock_token_and_consensus_timeout, mock_logger_debug, mock_log_formula
+    ):
         inst = sbd.SBDTimeout(diskless_sbd=False, quiet=False)
         inst.disk_based = True
         inst.sbd_msgwait = 5
         mock_token_and_consensus_timeout.return_value = 10
         result = inst.get_fencing_timeout_expected()
         self.assertEqual(result, 70)
+        mock_log_formula.assert_called_once_with(
+            "fencing-timeout", "max(1.2*msgwait, default) + token + consensus", 70,
+            msgwait=5, default=constants.FENCING_TIMEOUT_DEFAULT, token_and_consensus=10
+        )
 
     @patch('logging.Logger.debug')
     @patch('crmsh.corosync.token_and_consensus_timeout')

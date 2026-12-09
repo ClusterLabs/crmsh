@@ -1636,6 +1636,25 @@ done
         bootstrap.adjust_pcmk_delay_max(False)
         mock_run.assert_called_once_with("crm resource param res_1 delete pcmk_delay_max")
 
+    @mock.patch('crmsh.bootstrap.logger_utils.log_formula')
+    @mock.patch('crmsh.corosync.token_and_consensus_timeout')
+    @mock.patch('crmsh.utils.get_property')
+    def test_get_fencing_timeout_generally_expected(self, mock_get_property, mock_token, mock_log_formula):
+        mock_get_property.return_value = "true"
+        mock_token.return_value = 10
+        self.assertEqual(bootstrap.get_fencing_timeout_generally_expected(), bootstrap.FENCING_TIMEOUT_DEFAULT + 10)
+        mock_log_formula.assert_called_once_with(
+            "fencing-timeout", "default + token + consensus", bootstrap.FENCING_TIMEOUT_DEFAULT + 10,
+            default=bootstrap.FENCING_TIMEOUT_DEFAULT, token_and_consensus=10
+        )
+
+    @mock.patch('crmsh.bootstrap.logger_utils.log_formula')
+    @mock.patch('crmsh.utils.get_property')
+    def test_get_fencing_timeout_generally_expected_disabled(self, mock_get_property, mock_log_formula):
+        mock_get_property.return_value = "false"
+        self.assertIsNone(bootstrap.get_fencing_timeout_generally_expected())
+        mock_log_formula.assert_not_called()
+
     @mock.patch('crmsh.utils.set_property')
     @mock.patch('crmsh.bootstrap.get_fencing_timeout_generally_expected')
     def test_adjust_fencing_timeout(self, mock_get_timeout, mock_set):

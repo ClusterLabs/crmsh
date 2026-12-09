@@ -2695,7 +2695,13 @@ def get_fencing_timeout_generally_expected():
     if utils.is_boolean_false(fencing_enabled):
         return None
 
-    return FENCING_TIMEOUT_DEFAULT + corosync.token_and_consensus_timeout()
+    token_and_consensus = corosync.token_and_consensus_timeout()
+    value = FENCING_TIMEOUT_DEFAULT + token_and_consensus
+    logger_utils.log_formula(
+        "fencing-timeout", "default + token + consensus", value,
+        default=FENCING_TIMEOUT_DEFAULT, token_and_consensus=token_and_consensus
+    )
+    return value
 
 
 def adjust_pcmk_delay_max(is_2node_wo_qdevice):
