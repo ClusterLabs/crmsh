@@ -303,7 +303,12 @@ class SBD(command.UI):
         except sbd.FixAborted as e:
             logger.error('%s', e)
             return False
-        return sbd.SBDConfigChecker.log_and_return(check_rc, fixable=checker.has_fixable_issue)
+        return sbd.SBDConfigChecker.log_and_return(
+            check_rc,
+            fixable=checker.has_fixable_issue,
+            fixable_issues=checker.fixable_issues,
+            manual_issues=checker.manual_issues,
+        )
 
     def _parse_args(self, args: tuple[str, ...]) -> dict[str, int|str]:
         '''
