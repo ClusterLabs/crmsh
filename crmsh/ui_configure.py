@@ -263,7 +263,11 @@ def _prim_params_completer(agent, args):
     elif '=' in completing:
         return []
     command.enable_custom_sort_order()
-    return utils.filter_keys(agent.get_active_params(), args)
+    active_params = agent.get_active_params()
+    command.required_completions.update(
+        f"{name}=" for name, attrs in active_params.items() if attrs["required"] == "1"
+    )
+    return utils.filter_keys(active_params, args)
 
 
 def _prim_meta_completer(agent, args):

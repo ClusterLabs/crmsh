@@ -566,6 +566,10 @@ def _check_args(fn, expected):
                          ": Expected method with signature " + repr(expected))
 
 
+# Completion candidates which the display hook should mark as required
+required_completions = set()
+
+
 def enable_custom_sort_order():
     if sort_completion_inst is not None:
         sort_completion_inst.value = 0
