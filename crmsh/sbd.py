@@ -20,6 +20,7 @@ from .service_manager import ServiceManager
 from .sh import ShellUtils
 
 logger = logging.getLogger(__name__)
+logger_utils = log.LoggerUtils(logger)
 
 
 class SBDUtils:
@@ -326,10 +327,17 @@ class SBDTimeout(object):
         """
         if "sbd.watchdog_timeout" in self.context.profiles_dict:
             self.sbd_watchdog_timeout = int(self.context.profiles_dict["sbd.watchdog_timeout"])
+            logger_utils.log_formula(
+                "SBD watchdog timeout", "sbd.watchdog_timeout from profiles.yml", self.sbd_watchdog_timeout
+            )
         if self.context.is_s390 and self.sbd_watchdog_timeout < self.SBD_WATCHDOG_TIMEOUT_DEFAULT_S390:
             self.logger.warning(
                 "sbd watchdog_timeout is set to %d for s390, it was %d",
                 self.SBD_WATCHDOG_TIMEOUT_DEFAULT_S390, self.sbd_watchdog_timeout
+            )
+            logger_utils.log_formula(
+                "SBD watchdog timeout", "max(watchdog_timeout, s390 default)", self.SBD_WATCHDOG_TIMEOUT_DEFAULT_S390,
+                watchdog_timeout=self.sbd_watchdog_timeout, s390_default=self.SBD_WATCHDOG_TIMEOUT_DEFAULT_S390
             )
             self.sbd_watchdog_timeout = self.SBD_WATCHDOG_TIMEOUT_DEFAULT_S390
 
@@ -351,6 +359,10 @@ class SBDTimeout(object):
                 "SBD watchdog_timeout is set to %d to cover the disk backstore (multipath/SCSI) timeout, it was %d",
                 watchdog_from_disk, self.sbd_watchdog_timeout
             )
+            logger_utils.log_formula(
+                "SBD watchdog timeout", "max(watchdog_timeout, disk backstore timeout)", watchdog_from_disk,
+                watchdog_timeout=self.sbd_watchdog_timeout, backstore_timeout=watchdog_from_disk
+            )
             self.sbd_watchdog_timeout = watchdog_from_disk
 
     def _adjust_sbd_watchdog_timeout_with_disk_based_and_qdevice(self):
@@ -366,6 +378,10 @@ class SBDTimeout(object):
             self.logger.warning(
                 "SBD watchdog_timeout is set to %d to cover the qdevice sync timeout, it was %d",
                 watchdog_with_qdevice, self.sbd_watchdog_timeout
+            )
+            logger_utils.log_formula(
+                "SBD watchdog timeout", "max(watchdog_timeout, qdevice sync timeout + margin)", watchdog_with_qdevice,
+                watchdog_timeout=self.sbd_watchdog_timeout, qdevice_value=watchdog_with_qdevice
             )
             self.sbd_watchdog_timeout = watchdog_with_qdevice
 
@@ -384,6 +400,10 @@ class SBDTimeout(object):
                     sbd_msgwait_default, sbd_msgwait
                 )
                 sbd_msgwait = sbd_msgwait_default
+        logger_utils.log_formula(
+            "SBD msgwait", "max(sbd.msgwait from profiles.yml, 2*watchdog_timeout)", sbd_msgwait,
+            watchdog_timeout=self.sbd_watchdog_timeout, profile_msgwait=self.context.profiles_dict.get("sbd.msgwait")
+        )
         self.sbd_msgwait = sbd_msgwait
 
     def _adjust_sbd_watchdog_timeout_with_diskless_and_qdevice(self):
@@ -399,6 +419,11 @@ class SBDTimeout(object):
                     "SBD_WATCHDOG_TIMEOUT should not less than %d for qdevice, it was %d",
                     watchdog_timeout_with_qdevice, self.sbd_watchdog_timeout
                 )
+                logger_utils.log_formula(
+                    "SBD_WATCHDOG_TIMEOUT", "qdevice sync timeout + margin", watchdog_timeout_with_qdevice,
+                    watchdog_timeout=self.sbd_watchdog_timeout, qdevice_sync_timeout=qdevice_sync_timeout,
+                    margin=self.QDEVICE_SYNC_TIMEOUT_MARGIN
+                )
                 self.sbd_watchdog_timeout = watchdog_timeout_with_qdevice
         # add sbd and qdevice together from beginning
         elif self.context.qdevice_inst:
@@ -406,6 +431,10 @@ class SBDTimeout(object):
                 self.logger.warning(
                     "SBD_WATCHDOG_TIMEOUT should not less than %d for qdevice, it was %d",
                     self.SBD_WATCHDOG_TIMEOUT_DEFAULT_WITH_QDEVICE, self.sbd_watchdog_timeout
+                )
+                logger_utils.log_formula(
+                    "SBD_WATCHDOG_TIMEOUT", "max(watchdog_timeout, default with qdevice)",
+                    self.SBD_WATCHDOG_TIMEOUT_DEFAULT_WITH_QDEVICE, watchdog_timeout=self.sbd_watchdog_timeout
                 )
                 self.sbd_watchdog_timeout = self.SBD_WATCHDOG_TIMEOUT_DEFAULT_WITH_QDEVICE
 
@@ -468,7 +497,12 @@ class SBDTimeout(object):
         ):
         cwt = crashdump_watchdog_timeout or SBDUtils.get_crashdump_watchdog_timeout()
         swt = sbd_watchdog_timeout or SBDTimeout.get_sbd_watchdog_timeout()
-        return max(swt+cwt, 2*swt) if cwt else 2 * swt
+        value = max(swt+cwt, 2*swt) if cwt else 2 * swt
+        logger_utils.log_formula(
+            "fencing-watchdog-timeout", "max(SBD_WATCHDOG_TIMEOUT + crashdump_watchdog_timeout, 2*SBD_WATCHDOG_TIMEOUT)",
+            value, SBD_WATCHDOG_TIMEOUT=swt, crashdump_watchdog_timeout=cwt
+        )
+        return value
 
     def _load_configurations_from_runtime(self):
         """
@@ -522,6 +556,11 @@ class SBDTimeout(object):
         else:
             msgwait_from_formula = 2 * expected_watchdog_timeout
         expected_msgwait = max(msgwait_from_formula, instance.sbd_msgwait)
+        logger_utils.log_formula(
+            "SBD metadata", "watchdog=max(expected, disk backstore); msgwait=max(2*watchdog [+ crashdump], current msgwait)",
+            f"watchdog={expected_watchdog_timeout}, msgwait={expected_msgwait}",
+            crashdump_watchdog_timeout=instance.crashdump_watchdog_timeout, current_msgwait=instance.sbd_msgwait
+        )
 
         return expected_watchdog_timeout, expected_msgwait
 
@@ -552,10 +591,22 @@ class SBDTimeout(object):
         """
         if self.disk_based:
             value_from_sbd = int(1.2*self.sbd_msgwait)
+            formula = "max(1.2*msgwait, default) + token + consensus"
+            inputs = {"msgwait": self.sbd_msgwait}
         else:
             value_from_sbd = int(1.2*max(self.fencing_watchdog_timeout, 2*self.sbd_watchdog_timeout))
+            formula = "max(1.2*max(fencing_watchdog_timeout, 2*SBD_WATCHDOG_TIMEOUT), default) + token + consensus"
+            inputs = {
+                "fencing_watchdog_timeout": self.fencing_watchdog_timeout,
+                "SBD_WATCHDOG_TIMEOUT": self.sbd_watchdog_timeout,
+            }
 
-        value = max(value_from_sbd, constants.FENCING_TIMEOUT_DEFAULT) + corosync.token_and_consensus_timeout()
+        token_and_consensus = corosync.token_and_consensus_timeout()
+        value = max(value_from_sbd, constants.FENCING_TIMEOUT_DEFAULT) + token_and_consensus
+        logger_utils.log_formula(
+            "fencing-timeout", formula, value,
+            **inputs, default=constants.FENCING_TIMEOUT_DEFAULT, token_and_consensus=token_and_consensus
+        )
         logger.debug("Result of SBDTimeout.get_fencing_timeout_expected %d", value)
         return value
 
@@ -575,15 +626,29 @@ class SBDTimeout(object):
         token_and_consensus_timeout = corosync.token_and_consensus_timeout()
         if self.disk_based:
             value = token_and_consensus_timeout + self.pcmk_delay_max + self.sbd_msgwait
+            logger_utils.log_formula(
+                "SBD_DELAY_START", "token + consensus + pcmk_delay_max + msgwait", value,
+                token_and_consensus=token_and_consensus_timeout, pcmk_delay_max=self.pcmk_delay_max,
+                msgwait=self.sbd_msgwait
+            )
         else:
             value = token_and_consensus_timeout + 2*self.sbd_watchdog_timeout
+            logger_utils.log_formula(
+                "SBD_DELAY_START", "token + consensus + 2*SBD_WATCHDOG_TIMEOUT", value,
+                token_and_consensus=token_and_consensus_timeout, SBD_WATCHDOG_TIMEOUT=self.sbd_watchdog_timeout
+            )
         return value
 
     def get_sbd_systemd_start_timeout_expected(self) -> int:
         default_value = SBDTimeout.get_default_systemd_start_timeout()
         if self.sbd_delay_start_value_from_config.isdigit():
             calculated_value = int(1.2*int(self.sbd_delay_start_value_from_config))
-            return max(calculated_value, default_value)
+            value = max(calculated_value, default_value)
+            logger_utils.log_formula(
+                "sbd.service TimeoutStartSec", "max(1.2*SBD_DELAY_START, systemd default)", value,
+                SBD_DELAY_START=self.sbd_delay_start_value_from_config, systemd_default=default_value
+            )
+            return value
         else:
             return default_value
 
