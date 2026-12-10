@@ -1,6 +1,7 @@
 import unittest
 from unittest import mock
 
+from crmsh import command
 from crmsh import constants
 from crmsh import ui_configure
 
@@ -22,3 +23,18 @@ class TestCompletionHelp(unittest.TestCase):
             mock.call(f'{constants.COMPGEN_HELP_PREFIX}line1'),
             mock.call(f'{constants.COMPGEN_HELP_PREFIX}line2'),
         ])
+
+
+class TestPrimParamsCompleter(unittest.TestCase):
+    def tearDown(self):
+        command.required_completions.clear()
+
+    def test_mark_required(self):
+        agent = mock.Mock()
+        agent.get_active_params.return_value = {
+            "ip": {"required": "1"},
+            "nic": {"required": "0"},
+        }
+        args = ["primitive", "vip", "IPaddr2", "params", ""]
+        self.assertEqual(["ip=", "nic="], ui_configure._prim_params_completer(agent, args))
+        self.assertEqual({"ip="}, command.required_completions)
