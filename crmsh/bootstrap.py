@@ -339,6 +339,12 @@ class GlobalVariables(object):
                 utils.fatal(f"Invalid stage: {self.args.stage}(available stages: {', '.join(INIT_STAGES_EXTERNAL)})")
             if self.args.stage in ("admin", "sbd", "qdevice", "ocfs2") and not self.cluster_is_running:
                 utils.fatal(f"Cluster is inactive, can't run '{self.args.stage}' stage")
+            if (
+                self.args.stage == "qdevice"
+                and sbd.SBDUtils.is_using_diskless_sbd()
+                and not sbd.SBDUtils.is_sbd_pacemaker_enabled()
+            ):
+                utils.fatal(f"Pacemaker integration, i.e. SBD_PACEMAKER=yes, is required for diskless SBD, but it is disabled in {sbd.SBDManager.SYSCONFIG_SBD}, can't run 'qdevice' stage. Please run \"crm cluster health sbd --fix\" to fix it")
             if self.args.stage in ("corosync", "cluster") and self.cluster_is_running:
                 utils.fatal(f"Cluster is active, can't run '{self.args.stage}' stage")
 
