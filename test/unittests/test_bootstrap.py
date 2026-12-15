@@ -179,6 +179,37 @@ class TestGlobalVariables(unittest.TestCase):
         ctx._populate_qdevice()
         mock_qdevice.assert_called_once_with(qnetd_addr='node3', port=123, ssh_user='alice', algo=None, tie_breaker=None, tls=None, cmds=None, mode=None, is_stage=False)
 
+    @mock.patch('crmsh.utils.fatal')
+    @mock.patch('crmsh.sbd.SBDUtils.is_sbd_pacemaker_enabled')
+    @mock.patch('crmsh.sbd.SBDUtils.is_using_diskless_sbd')
+    def test_validate_stage_qdevice_diskless_sbd_pacemaker_disabled(self, mock_diskless, mock_pacemaker, mock_fatal):
+        mock_fatal.side_effect = SystemExit
+        mock_diskless.return_value = True
+        mock_pacemaker.return_value = False
+        ctx = crmsh.bootstrap.GlobalVariables(crmsh.bootstrap.Arguments())
+        ctx.args.type = "init"
+        ctx.args.stage = "qdevice"
+        ctx.cluster_is_running = True
+        with self.assertRaises(SystemExit):
+            ctx._validate_stage()
+        mock_fatal.assert_called_once_with(
+            "Pacemaker integration, i.e. SBD_PACEMAKER=yes, is required for diskless SBD, but it is disabled in /etc/sysconfig/sbd, can't run 'qdevice' stage. "
+            "Please run \"crm cluster health sbd --fix\" to fix it"
+        )
+
+    @mock.patch('crmsh.utils.fatal')
+    @mock.patch('crmsh.sbd.SBDUtils.is_sbd_pacemaker_enabled')
+    @mock.patch('crmsh.sbd.SBDUtils.is_using_diskless_sbd')
+    def test_validate_stage_qdevice_diskless_sbd_pacemaker_enabled(self, mock_diskless, mock_pacemaker, mock_fatal):
+        mock_diskless.return_value = True
+        mock_pacemaker.return_value = True
+        ctx = crmsh.bootstrap.GlobalVariables(crmsh.bootstrap.Arguments())
+        ctx.args.type = "init"
+        ctx.args.stage = "qdevice"
+        ctx.cluster_is_running = True
+        ctx._validate_stage()
+        mock_fatal.assert_not_called()
+
     @mock.patch('crmsh.utils.package_is_installed')
     @mock.patch('crmsh.utils.fatal')
     def test_validate_sbd_option_error_together(self, mock_error, mock_installed):
