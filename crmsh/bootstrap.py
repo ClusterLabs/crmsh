@@ -270,7 +270,7 @@ class GlobalVariables(object):
 
         if self.args.stage == "sbd":
             utils.check_all_nodes_reachable("setup SBD")
-            if not utils.calculate_quorate_status():
+            if not corosync.query_quorum_info().quorate:
                 utils.fatal("Cluster is not quorate, can't run 'sbd' stage")
 
             node_list = utils.list_cluster_nodes()
@@ -2145,6 +2145,8 @@ def remove_node_from_cluster(node, dead_node=False):
             removed = cfg.nodes.remove(nodeid=nodeid)
         if removed is None:
             node_ips = network_utils.get_cluster_node_ips(node)
+            if not node_ips and nodeid and str(nodeid).isdecimal():
+                node_ips = corosync.query_runtime_members().get(int(nodeid), [])
             node_ips.append(node)
             removed = cfg.nodes.remove(addrs=node_ips)
         if removed is None:
@@ -2779,7 +2781,8 @@ def adjust_properties():
     service_manager = ServiceManager()
     if not service_manager.service_is_active("pacemaker.service"):
         return
-    is_2node_wo_qdevice = utils.is_2node_cluster_without_qdevice()
+    cfg = corosync.CorosyncConfig.load()
+    is_2node_wo_qdevice = len(cfg.nodes.list()) == 2 and not cfg.is_qdevice_configured()
     if service_manager.service_is_active(constants.SBD_SERVICE):
         sbd.SBDConfigChecker(quiet=True, fix=True).check_and_fix()
     else:

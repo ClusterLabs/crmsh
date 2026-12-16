@@ -150,7 +150,7 @@ def check_quorum_status(local_node: str) -> CheckResult:
             "Check if the corosync service is running.",
         )
     try:
-        quorum_info = _parse_quorum_status(result.stdout.decode('utf-8', 'replace'))
+        quorum_info = corosync.parse_quorum_status(result.stdout.decode('utf-8', 'replace'))
     except ValueError as e:
         return CheckResult(
             CHECK_NAME,
@@ -185,57 +185,6 @@ def check_quorum_status(local_node: str) -> CheckResult:
         0,
         None,
         None,
-    )
-
-
-@dataclasses.dataclass
-class _QuorumInfo:
-    expected_votes: int
-    total_votes: int
-    quorum: int
-    quorate: bool
-
-
-def _parse_quorum_status(output: str) -> _QuorumInfo:
-    """
-    Parses the output of 'corosync-quorumtool -s' to extract
-    expected_votes, total_votes, quorum, and quorate status from Flags.
-    """
-    expected_votes = None
-    total_votes = None
-    quorum = None
-    quorate = None
-    for line in output.splitlines():
-        line = line.strip()
-        if ':' not in line:
-            continue
-        key, val = line.split(':', 1)
-        key = key.strip()
-        val = val.strip()
-        parts = val.split()
-        if not parts and key != 'Flags':
-            continue
-        if key == 'Expected votes':
-            expected_votes = int(parts[0])
-        elif key == 'Total votes':
-            total_votes = int(parts[0])
-        elif key == 'Quorum':
-            quorum = int(parts[0])
-        elif key == 'Flags':
-            quorate = 'Quorate' in parts
-    if expected_votes is None:
-        raise ValueError("Missing 'Expected votes' in quorum status output")
-    if total_votes is None:
-        raise ValueError("Missing 'Total votes' in quorum status output")
-    if quorum is None:
-        raise ValueError("Missing 'Quorum' in quorum status output")
-    if quorate is None:
-        raise ValueError("Missing 'Flags' in quorum status output")
-    return _QuorumInfo(
-        expected_votes=expected_votes,
-        total_votes=total_votes,
-        quorum=quorum,
-        quorate=quorate,
     )
 
 

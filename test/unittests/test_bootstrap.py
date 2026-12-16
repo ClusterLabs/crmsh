@@ -194,12 +194,12 @@ class TestGlobalVariables(unittest.TestCase):
 
     @mock.patch('crmsh.utils.list_cluster_nodes')
     @mock.patch('crmsh.utils.check_all_nodes_reachable')
-    @mock.patch('crmsh.utils.calculate_quorate_status')
+    @mock.patch('crmsh.corosync.query_quorum_info')
     @mock.patch('crmsh.utils.package_is_installed')
     @mock.patch('crmsh.utils.fatal')
-    def test_validate_sbd_option_error_sbd_stage_no_option(self, mock_error, mock_installed, mock_quorate, mock_check_all, mock_list):
+    def test_validate_sbd_option_error_sbd_stage_no_option(self, mock_error, mock_installed, mock_quorum_info, mock_check_all, mock_list):
         mock_list.return_value = ["node1"]
-        mock_quorate.return_value = True
+        mock_quorum_info.return_value = mock.Mock(quorate=True)
         mock_installed.return_value = True
         mock_error.side_effect = SystemExit
         crmsh.options.force = False
@@ -213,13 +213,13 @@ class TestGlobalVariables(unittest.TestCase):
 
     @mock.patch('crmsh.utils.list_cluster_nodes')
     @mock.patch('crmsh.utils.check_all_nodes_reachable')
-    @mock.patch('crmsh.utils.calculate_quorate_status')
+    @mock.patch('crmsh.corosync.query_quorum_info')
     @mock.patch('crmsh.utils.package_is_installed')
     @mock.patch('crmsh.utils.fatal')
     @mock.patch('crmsh.service_manager.ServiceManager.service_is_active')
-    def test_validate_sbd_option_error_sbd_stage_service(self, mock_active, mock_error, mock_installed, mock_quorate, mock_check_all, mock_list):
+    def test_validate_sbd_option_error_sbd_stage_service(self, mock_active, mock_error, mock_installed, mock_quorum_info, mock_check_all, mock_list):
         mock_list.return_value = ["node1"]
-        mock_quorate.return_value = True
+        mock_quorum_info.return_value = mock.Mock(quorate=True)
         mock_installed.return_value = True
         mock_error.side_effect = SystemExit
         args = crmsh.bootstrap.Arguments()
@@ -232,13 +232,13 @@ class TestGlobalVariables(unittest.TestCase):
         mock_error.assert_called_once_with("Can't configure stage sbd: sbd.service already running! Please use crm option '-F' if need to redeploy")
         mock_active.assert_called_once_with("sbd.service")
 
-    @mock.patch('crmsh.utils.calculate_quorate_status')
+    @mock.patch('crmsh.corosync.query_quorum_info')
     @mock.patch('crmsh.utils.fatal')
     @mock.patch('crmsh.utils.list_cluster_nodes')
     @mock.patch('crmsh.utils.package_is_installed')
     @mock.patch('crmsh.utils.check_all_nodes_reachable')
-    def test_validate_sbd_option_error_sbd_stage(self, mock_check_all, mock_installed, mock_list, mock_fatal, mock_quorate):
-        mock_quorate.return_value = True
+    def test_validate_sbd_option_error_sbd_stage(self, mock_check_all, mock_installed, mock_list, mock_fatal, mock_quorum_info):
+        mock_quorum_info.return_value = mock.Mock(quorate=True)
         mock_fatal.side_effect = ValueError
         mock_list.return_value = ["node1", "node2"]
         mock_installed.side_effect = [True, False]
@@ -254,13 +254,13 @@ class TestGlobalVariables(unittest.TestCase):
             mock.call("sbd", "node2")
         ])
 
-    @mock.patch('crmsh.utils.calculate_quorate_status')
+    @mock.patch('crmsh.corosync.query_quorum_info')
     @mock.patch('crmsh.utils.fatal')
     @mock.patch('crmsh.utils.package_is_installed')
     @mock.patch('crmsh.utils.list_cluster_nodes')
     @mock.patch('crmsh.utils.check_all_nodes_reachable')
-    def test_validate_sbd_option_sbd_package_not_installed(self, mock_check_all, mock_list, mock_installed, mock_fatal, mock_quorate):
-        mock_quorate.return_value = True
+    def test_validate_sbd_option_sbd_package_not_installed(self, mock_check_all, mock_list, mock_installed, mock_fatal, mock_quorum_info):
+        mock_quorum_info.return_value = mock.Mock(quorate=True)
         mock_fatal.side_effect = ValueError
         mock_list.return_value = ["node1", "node2"]
         mock_installed.return_value = False
@@ -278,12 +278,12 @@ class TestGlobalVariables(unittest.TestCase):
 
     @mock.patch('crmsh.utils.list_cluster_nodes')
     @mock.patch('crmsh.utils.check_all_nodes_reachable')
-    @mock.patch('crmsh.utils.calculate_quorate_status')
+    @mock.patch('crmsh.corosync.query_quorum_info')
     @mock.patch('crmsh.utils.fatal')
     @mock.patch('crmsh.utils.package_is_installed')
     @mock.patch('crmsh.sbd.SBDUtils.verify_sbd_device')
-    def test_validate_sbd_option_fence_sbd_package_not_installed(self, mock_verify, mock_installed, mock_fatal, mock_quorate, mock_check_all, mock_list):
-        mock_quorate.return_value = True
+    def test_validate_sbd_option_fence_sbd_package_not_installed(self, mock_verify, mock_installed, mock_fatal, mock_quorum_info, mock_check_all, mock_list):
+        mock_quorum_info.return_value = mock.Mock(quorate=True)
         mock_list.return_value = ["node1"]
         mock_fatal.side_effect = ValueError
         mock_installed.side_effect = [True, False]
@@ -1718,11 +1718,14 @@ done
     @mock.patch('crmsh.bootstrap.adjust_priority_in_rsc_defaults')
     @mock.patch('crmsh.bootstrap.adjust_fencing_timeout')
     @mock.patch('crmsh.bootstrap.adjust_pcmk_delay_max')
-    @mock.patch('crmsh.utils.is_2node_cluster_without_qdevice')
+    @mock.patch('crmsh.corosync.CorosyncConfig.load')
     @mock.patch('crmsh.service_manager.ServiceManager.service_is_active')
-    def test_adjust_properties(self, mock_is_active, mock_2node_qdevice, mock_adj_pcmk, mock_adj_fencing, mock_adj_priority, mock_adj_fence):
+    def test_adjust_properties(self, mock_is_active, mock_cfg_load, mock_adj_pcmk, mock_adj_fencing, mock_adj_priority, mock_adj_fence):
         mock_is_active.side_effect = [True, False]
-        mock_2node_qdevice.return_value = True
+        mock_cfg = mock.Mock()
+        mock_cfg.nodes.list.return_value = [mock.Mock(), mock.Mock()]
+        mock_cfg.is_qdevice_configured.return_value = False
+        mock_cfg_load.return_value = mock_cfg
         bootstrap.adjust_properties()
         mock_is_active.assert_has_calls([
             mock.call("pacemaker.service"),
@@ -2153,27 +2156,22 @@ class TestValidation(unittest.TestCase):
             ])
         mock_rm_sbd.assert_called_once_with(None)
 
-    @mock.patch('crmsh.utils.get_iplist_from_name')
     @mock.patch('crmsh.network_utils.sh.cluster_shell')
-    def test_get_cluster_node_ips_fallback(self, mock_cluster_shell, mock_get_iplist):
+    def test_get_cluster_node_ips_failure(self, mock_cluster_shell):
         mock_shell_inst = mock.Mock()
         mock_cluster_shell.return_value = mock_shell_inst
         mock_shell_inst.get_rc_stdout_stderr_without_input.return_value = (1, "", "")
-        mock_get_iplist.return_value = ["10.10.10.1"]
-        self.assertEqual(["10.10.10.1"], network_utils.get_cluster_node_ips('node1'))
+        self.assertEqual([], network_utils.get_cluster_node_ips('node1'))
         mock_shell_inst.get_rc_stdout_stderr_without_input.assert_called_once_with('node1', 'ip -j addr show')
-        mock_get_iplist.assert_called_once_with('node1')
 
     @mock.patch('crmsh.network_utils.sh.cluster_shell')
-    @mock.patch('crmsh.utils.get_iplist_from_name')
-    def test_get_cluster_node_ips_success(self, mock_get_iplist, mock_cluster_shell):
+    def test_get_cluster_node_ips_success(self, mock_cluster_shell):
         mock_shell_inst = mock.Mock()
         mock_cluster_shell.return_value = mock_shell_inst
         json_out = '[{"ifname":"eth0","flags":[],"addr_info":[{"local":"10.10.10.1","prefixlen":24}]}]'
         mock_shell_inst.get_rc_stdout_stderr_without_input.return_value = (0, json_out, "")
         self.assertEqual(["10.10.10.1"], network_utils.get_cluster_node_ips('node1'))
         mock_shell_inst.get_rc_stdout_stderr_without_input.assert_called_once_with('node1', 'ip -j addr show')
-        mock_get_iplist.assert_not_called()
 
     @mock.patch('crmsh.service_manager.ServiceManager.disable_service')
     @mock.patch('crmsh.service_manager.ServiceManager.service_is_enabled')

@@ -974,6 +974,48 @@ def test_corosync_conf_template_secauth():
     assert inst.get("totem.secauth") == "on"
 
 
+def test_corosync_config_two_node_property():
+    cfg = corosync.CorosyncConfig.from_template()
+    assert cfg.two_node is False
+    cfg.two_node = True
+    assert cfg.two_node is True
+    cfg.two_node = False
+    assert cfg.two_node is False
+
+
+@mock.patch("crmsh.sh.ClusterShell.get_stdout_or_raise_error")
+def test_query_quorum_info(mock_run):
+    mock_run.return_value = """
+Votequorum information
+----------------------
+Expected votes:   2
+Highest expected: 2
+Total votes:      1
+Quorum:           1
+Flags:            2Node Quorate WaitForAll
+    """
+    info = corosync.query_quorum_info()
+    assert info == corosync.QuorumInfo(expected_votes=2, total_votes=1, quorum=1, quorate=True)
+    mock_run.assert_called_once_with("corosync-quorumtool -s", None, success_exit_status={0, 2})
+
+
+@mock.patch("crmsh.sh.ShellUtils.get_stdout")
+def test_query_runtime_members_ipv4_and_ipv6(mock_get_stdout):
+    mock_get_stdout.return_value = (
+        0,
+        "runtime.members.1.ip (str) = r(0) ip(192.168.43.129) ip(10.0.0.1)\n"
+        "runtime.members.2.ip (str) = r(0) ip(fd00::2)\n",
+    )
+    result = corosync.query_runtime_members()
+    assert result == {1: ["192.168.43.129", "10.0.0.1"], 2: ["fd00::2"]}
+
+
+@mock.patch("crmsh.sh.ShellUtils.get_stdout")
+def test_query_runtime_members_failure(mock_get_stdout):
+    mock_get_stdout.return_value = (1, "")
+    assert corosync.query_runtime_members() == {}
+
+
 def test_corosync_config_load_remembers_path_for_save(tmp_path):
     conf_file = tmp_path / "custom_corosync.conf"
     conf_file.write_text(corosync.COROSYNC_CONF_TEMPLATE, encoding="utf-8")

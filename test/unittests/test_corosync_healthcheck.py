@@ -6,6 +6,7 @@
 import subprocess
 import unittest
 from unittest import mock
+from crmsh import corosync
 from crmsh import corosync_healthcheck
 
 
@@ -82,21 +83,21 @@ Membership information
          0          1            Qdevice"""
 
     def test_parse_quorum_status_success(self):
-        info = corosync_healthcheck._parse_quorum_status(self.valid_output)
+        info = corosync.parse_quorum_status(self.valid_output)
         self.assertEqual(info.expected_votes, 3)
         self.assertEqual(info.total_votes, 3)
         self.assertEqual(info.quorum, 2)
         self.assertTrue(info.quorate)
 
     def test_parse_quorum_status_not_quorate(self):
-        info = corosync_healthcheck._parse_quorum_status(self.not_quorate_output)
+        info = corosync.parse_quorum_status(self.not_quorate_output)
         self.assertEqual(info.expected_votes, 3)
         self.assertEqual(info.total_votes, 1)
         self.assertEqual(info.quorum, 2)
         self.assertFalse(info.quorate)
 
     def test_parse_quorum_status_activity_blocked(self):
-        info = corosync_healthcheck._parse_quorum_status(self.blocked_output)
+        info = corosync.parse_quorum_status(self.blocked_output)
         self.assertEqual(info.expected_votes, 3)
         self.assertEqual(info.total_votes, 2)
         self.assertEqual(info.quorum, 2)
@@ -124,7 +125,7 @@ Membership information
 ----------------------
     Nodeid      Votes Name
          1          1 ha-3-1 (local)"""
-        info = corosync_healthcheck._parse_quorum_status(output)
+        info = corosync.parse_quorum_status(output)
         self.assertEqual(info.expected_votes, 2)
         self.assertEqual(info.total_votes, 1)
         self.assertEqual(info.quorum, 2)
@@ -138,7 +139,7 @@ Total votes:      3
 Quorum:           2
 Flags:            Quorate"""
         with self.assertRaises(ValueError) as excinfo:
-            corosync_healthcheck._parse_quorum_status(output)
+            corosync.parse_quorum_status(output)
         self.assertIn("Missing 'Expected votes'", str(excinfo.exception))
 
     def test_parse_quorum_status_missing_total_votes(self):
@@ -149,7 +150,7 @@ Highest expected: 3
 Quorum:           2
 Flags:            Quorate"""
         with self.assertRaises(ValueError) as excinfo:
-            corosync_healthcheck._parse_quorum_status(output)
+            corosync.parse_quorum_status(output)
         self.assertIn("Missing 'Total votes'", str(excinfo.exception))
 
     def test_parse_quorum_status_missing_quorum(self):
@@ -160,7 +161,7 @@ Highest expected: 3
 Total votes:      3
 Flags:            Quorate"""
         with self.assertRaises(ValueError) as excinfo:
-            corosync_healthcheck._parse_quorum_status(output)
+            corosync.parse_quorum_status(output)
         self.assertIn("Missing 'Quorum'", str(excinfo.exception))
 
     def test_parse_quorum_status_missing_flags(self):
@@ -171,7 +172,7 @@ Highest expected: 3
 Total votes:      3
 Quorum:           2"""
         with self.assertRaises(ValueError) as excinfo:
-            corosync_healthcheck._parse_quorum_status(output)
+            corosync.parse_quorum_status(output)
         self.assertIn("Missing 'Flags'", str(excinfo.exception))
 
     def test_parse_quorum_status_invalid_int(self):
@@ -183,12 +184,12 @@ Total votes:      3
 Quorum:           2
 Flags:            Quorate"""
         with self.assertRaises(ValueError):
-            corosync_healthcheck._parse_quorum_status(output)
+            corosync.parse_quorum_status(output)
 
 
 class TestCheckQuorumStatus(unittest.TestCase):
     @mock.patch("subprocess.run")
-    @mock.patch("crmsh.corosync_healthcheck._parse_quorum_status")
+    @mock.patch("crmsh.corosync.parse_quorum_status")
     def test_check_quorum_status_success(self, mock_parse, mock_run):
         mock_proc = mock.MagicMock()
         mock_proc.returncode = 0
@@ -210,7 +211,7 @@ class TestCheckQuorumStatus(unittest.TestCase):
         mock_parse.assert_called_once_with("some raw stdout")
 
     @mock.patch("subprocess.run")
-    @mock.patch("crmsh.corosync_healthcheck._parse_quorum_status")
+    @mock.patch("crmsh.corosync.parse_quorum_status")
     def test_check_quorum_status_not_quorate(self, mock_parse, mock_run):
         mock_proc = mock.MagicMock()
         mock_proc.returncode = 0
@@ -232,7 +233,7 @@ class TestCheckQuorumStatus(unittest.TestCase):
         mock_parse.assert_called_once_with("some raw stdout")
 
     @mock.patch("subprocess.run")
-    @mock.patch("crmsh.corosync_healthcheck._parse_quorum_status")
+    @mock.patch("crmsh.corosync.parse_quorum_status")
     def test_check_quorum_status_votes_less_than_expected(self, mock_parse, mock_run):
         mock_proc = mock.MagicMock()
         mock_proc.returncode = 0
@@ -267,7 +268,7 @@ class TestCheckQuorumStatus(unittest.TestCase):
         self.assertEqual(result.recommended_action, "Check if the corosync service is running.")
 
     @mock.patch("subprocess.run")
-    @mock.patch("crmsh.corosync_healthcheck._parse_quorum_status")
+    @mock.patch("crmsh.corosync.parse_quorum_status")
     def test_check_quorum_status_parse_failure(self, mock_parse, mock_run):
         mock_proc = mock.MagicMock()
         mock_proc.returncode = 0

@@ -1598,11 +1598,10 @@ class TestSBDConfigChecker(unittest.TestCase):
 
     @patch('crmsh.sbd.time.sleep')
     @patch('crmsh.bootstrap.adjust_pcmk_delay_max')
-    @patch('crmsh.utils.is_2node_cluster_without_qdevice')
     @patch('logging.Logger.info')
     @patch('crmsh.sbd._run_sbd_side_effect_command')
     @patch('crmsh.xmlutil.CrmMonXMLParser')
-    def test_fix_fence_sbd_not_configured(self, mock_CrmMonXMLParser, mock_run_sbd_side_effect_command, mock_logger_info, mock_is_2node_cluster_without_qdevice, mock_adjust_pcmk_delay_max, mock_sleep):
+    def test_fix_fence_sbd_not_configured(self, mock_CrmMonXMLParser, mock_run_sbd_side_effect_command, mock_logger_info, mock_adjust_pcmk_delay_max, mock_sleep):
         mock_parser_instance = Mock()
         mock_CrmMonXMLParser.return_value = mock_parser_instance
         mock_parser_instance.is_resource_configured.return_value = False
@@ -1821,12 +1820,12 @@ class TestSBDManager(unittest.TestCase):
             sbdmanager_instance._warn_and_raise_no_sbd()
         mock_logger_warning.assert_called_once_with('%s', SBDManager.NO_SBD_WARNING)
 
-    @patch('crmsh.utils.get_quorum_votes_dict')
+    @patch('crmsh.corosync.query_quorum_info')
     @patch('logging.Logger.warning')
     @patch('crmsh.sbd.SBDUtils.is_using_diskless_sbd')
-    def test_warn_diskless_sbd(self, mock_is_using_sbd, mock_logger_warning, mock_get_quorum_votes_dict):
+    def test_warn_diskless_sbd(self, mock_is_using_sbd, mock_logger_warning, mock_quorum_info):
         mock_is_using_sbd.return_value = True
-        mock_get_quorum_votes_dict.return_value = {'Expected': '2', 'Total': '2'}
+        mock_quorum_info.return_value = Mock(expected_votes=2, total_votes=2)
         sbd.SBDManager.warn_diskless_sbd()
         mock_logger_warning.assert_called_once_with('%s', SBDManager.DISKLESS_SBD_WARNING)
 

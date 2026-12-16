@@ -12,43 +12,34 @@ from crmsh import sbd
 from crmsh import qdevice, lock
 
 
-@mock.patch('crmsh.utils.calculate_quorate_status')
-@mock.patch('crmsh.utils.get_quorum_votes_dict')
-def test_evaluate_qdevice_quorum_effect_reload(mock_get_dict, mock_quorate):
-    mock_get_dict.return_value = {'Expected': '2', 'Total': '2'}
-    mock_quorate.return_value = True
+@mock.patch('crmsh.corosync.query_quorum_info')
+def test_evaluate_qdevice_quorum_effect_reload(mock_quorum_info):
+    mock_quorum_info.return_value = mock.Mock(expected_votes=2, total_votes=2)
     res = qdevice.evaluate_qdevice_quorum_effect(qdevice.QDEVICE_ADD)
     assert res == qdevice.QdevicePolicy.QDEVICE_RELOAD
-    mock_get_dict.assert_called_once_with()
-    mock_quorate.assert_called_once_with(3, 2)
+    mock_quorum_info.assert_called_once_with()
 
 
 @mock.patch('crmsh.utils.is_cluster_in_maintenance_mode')
 @mock.patch('crmsh.xmlutil.CrmMonXMLParser')
-@mock.patch('crmsh.utils.calculate_quorate_status')
-@mock.patch('crmsh.utils.get_quorum_votes_dict')
-def test_evaluate_qdevice_quorum_effect_later(mock_get_dict, mock_quorate, mock_parser, mock_maintenance):
-    mock_get_dict.return_value = {'Expected': '2', 'Total': '2'}
-    mock_quorate.return_value = False
+@mock.patch('crmsh.corosync.query_quorum_info')
+def test_evaluate_qdevice_quorum_effect_later(mock_quorum_info, mock_parser, mock_maintenance):
+    mock_quorum_info.return_value = mock.Mock(expected_votes=2, total_votes=2)
     mock_parser().is_non_stonith_resource_running.return_value = True
     mock_maintenance.return_value = False
     res = qdevice.evaluate_qdevice_quorum_effect(qdevice.QDEVICE_REMOVE)
     assert res == qdevice.QdevicePolicy.QDEVICE_RESTART_LATER
-    mock_get_dict.assert_called_once_with()
-    mock_quorate.assert_called_once_with(2, 1)
+    mock_quorum_info.assert_called_once_with()
 
 
 @mock.patch('crmsh.xmlutil.CrmMonXMLParser')
-@mock.patch('crmsh.utils.calculate_quorate_status')
-@mock.patch('crmsh.utils.get_quorum_votes_dict')
-def test_evaluate_qdevice_quorum_effect(mock_get_dict, mock_quorate, mock_parser):
-    mock_get_dict.return_value = {'Expected': '2', 'Total': '2'}
-    mock_quorate.return_value = False
+@mock.patch('crmsh.corosync.query_quorum_info')
+def test_evaluate_qdevice_quorum_effect(mock_quorum_info, mock_parser):
+    mock_quorum_info.return_value = mock.Mock(expected_votes=2, total_votes=2)
     mock_parser().is_non_stonith_resource_running.return_value = False
     res = qdevice.evaluate_qdevice_quorum_effect(qdevice.QDEVICE_REMOVE)
     assert res == qdevice.QdevicePolicy.QDEVICE_RESTART
-    mock_get_dict.assert_called_once_with()
-    mock_quorate.assert_called_once_with(2, 1)
+    mock_quorum_info.assert_called_once_with()
 
 
 @mock.patch('crmsh.lock.RemoteLock')
@@ -240,9 +231,9 @@ class TestQDevice(unittest.TestCase):
         excepted_err_string = "invalid ALGORITHM choice: '1' (choose from 'ffsplit', 'lms')"
         self.assertEqual(excepted_err_string, str(err.exception))
 
-    @mock.patch('crmsh.service_manager.ServiceManager.service_is_active')
-    def test_check_qdevice_tie_breaker(self, mock_is_active):
-        mock_is_active.return_value = False
+    @mock.patch('crmsh.corosync.query_runtime_members')
+    def test_check_qdevice_tie_breaker(self, mock_runtime_members):
+        mock_runtime_members.return_value = {}
         with self.assertRaises(ValueError) as err:
             qdevice.QDevice.check_qdevice_tie_breaker("1", self.callback)
         excepted_err_string = "invalid qdevice tie_breaker(lowest/highest/valid_node_id)"

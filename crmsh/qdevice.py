@@ -42,16 +42,16 @@ def evaluate_qdevice_quorum_effect(mode):
     to calculate after adding/removing qdevice, whether cluster has quorum
     return different policy
     """
-    quorum_votes_dict = utils.get_quorum_votes_dict()
-    expected_votes = int(quorum_votes_dict["Expected"])
-    actual_votes = int(quorum_votes_dict["Total"])
+    quorum_info = corosync.query_quorum_info()
+    expected_votes = quorum_info.expected_votes
+    actual_votes = quorum_info.total_votes
     if mode == QDEVICE_ADD:
         expected_votes += 1
     elif mode == QDEVICE_REMOVE:
         actual_votes -= 1
     diskless_sbd = sbd.SBDUtils.is_using_diskless_sbd()
 
-    if utils.calculate_quorate_status(expected_votes, actual_votes) and not diskless_sbd:
+    if actual_votes * 2 > expected_votes and not diskless_sbd:
         # safe to use reload
         return QdevicePolicy.QDEVICE_RELOAD
     elif xmlutil.CrmMonXMLParser().is_non_stonith_resource_running() and not utils.is_cluster_in_maintenance_mode():
@@ -245,7 +245,9 @@ class QDevice(object):
 
     @staticmethod
     def check_qdevice_tie_breaker(qdevice_tie_breaker, callback: QDeviceValidationCallback):
-        if qdevice_tie_breaker not in ("lowest", "highest") and not utils.valid_nodeid(qdevice_tie_breaker):
+        if qdevice_tie_breaker not in ("lowest", "highest") and not (
+            qdevice_tie_breaker.isdecimal() and int(qdevice_tie_breaker) in corosync.query_runtime_members()
+        ):
             callback.issue(QDeviceValidationCallback.LEVEL_ERROR, "invalid qdevice tie_breaker(lowest/highest/valid_node_id)")
 
     @staticmethod

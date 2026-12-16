@@ -19,7 +19,6 @@ import lxml.etree
 from . import utils, network_utils, sh, cibquery
 from . import tmpfiles
 from . import parallax
-from . import log
 from . import corosync_config_format
 from .sh import ShellUtils
 
@@ -75,8 +74,7 @@ def configure_two_node(removing: bool = False, qdevice_adding: bool = False) -> 
     """
     Enable or disable two_node in corosync.conf
     """
-    quorum_votes_dict = utils.get_quorum_votes_dict()
-    expected_votes = int(quorum_votes_dict["Expected"])
+    expected_votes = query_quorum_info().expected_votes
     if removing:
         expected_votes -= 1
     if qdevice_adding and expected_votes > 1:
@@ -193,6 +191,88 @@ def query_cpg_status():
     """
     cmd = "corosync-cpgtool -e"
     return sh.cluster_shell().get_stdout_or_raise_error(cmd)
+
+
+@dataclasses.dataclass
+class QuorumInfo:
+    expected_votes: int
+    total_votes: int
+    quorum: int
+    quorate: bool
+
+
+def parse_quorum_status(output: str) -> QuorumInfo:
+    """
+    Parses the output of 'corosync-quorumtool -s' to extract
+    expected_votes, total_votes, quorum, and quorate status from Flags.
+    """
+    expected_votes = None
+    total_votes = None
+    quorum = None
+    quorate = None
+    for line in output.splitlines():
+        line = line.strip()
+        if ':' not in line:
+            continue
+        key, val = line.split(':', 1)
+        key = key.strip()
+        val = val.strip()
+        parts = val.split()
+        if not parts and key != 'Flags':
+            continue
+        if key == 'Expected votes':
+            expected_votes = int(parts[0])
+        elif key == 'Total votes':
+            total_votes = int(parts[0])
+        elif key == 'Quorum':
+            quorum = int(parts[0])
+        elif key == 'Flags':
+            quorate = 'Quorate' in parts
+    if expected_votes is None:
+        raise ValueError("Missing 'Expected votes' in quorum status output")
+    if total_votes is None:
+        raise ValueError("Missing 'Total votes' in quorum status output")
+    if quorum is None:
+        raise ValueError("Missing 'Quorum' in quorum status output")
+    if quorate is None:
+        raise ValueError("Missing 'Flags' in quorum status output")
+    return QuorumInfo(
+        expected_votes=expected_votes,
+        total_votes=total_votes,
+        quorum=quorum,
+        quorate=quorate,
+    )
+
+
+def query_quorum_info(remote: typing.Optional[str] = None) -> QuorumInfo:
+    """
+    Query quorum info via corosync-quorumtool -s.
+    """
+    out = sh.cluster_shell().get_stdout_or_raise_error(
+        "corosync-quorumtool -s",
+        remote,
+        success_exit_status={0, 2},
+    )
+    return parse_quorum_status(out)
+
+
+def query_runtime_members() -> dict[int, list[str]]:
+    """
+    Query runtime member IPs from corosync-cmapctl -b runtime.members.
+    Returns mapping of nodeid -> list of IP strings (supports IPv4 and IPv6).
+    """
+    nodeid_ip_dict: dict[int, list[str]] = {}
+    rc, out = ShellUtils().get_stdout("corosync-cmapctl -b runtime.members")
+    if rc != 0 or not out:
+        return nodeid_ip_dict
+
+    for line in out.splitlines():
+        match = re.search(r'members\.(\d+)\.ip\b', line)
+        if match:
+            node_id = int(match.group(1))
+            iplist = re.findall(r'ip\(([^)]+)\)', line)
+            nodeid_ip_dict[node_id] = iplist
+    return nodeid_ip_dict
 
 
 STATUS_FUNC_DICT = {
@@ -910,8 +990,16 @@ class CorosyncConfig:
     def is_qdevice_configured(self) -> bool:
         return is_qdevice_configured_from_config(self._dom)
 
-    def set_two_node(self, enabled: bool) -> None:
+    @property
+    def two_node(self) -> bool:
+        return str(self._get_raw('quorum.two_node')) == '1'
+
+    @two_node.setter
+    def two_node(self, enabled: bool) -> None:
         self._set_raw('quorum.two_node', 1 if enabled else 0)
+
+    def set_two_node(self, enabled: bool) -> None:
+        self.two_node = enabled
 
     def _get_raw(self, path: str, index: int = 0) -> typing.Any:
         try:

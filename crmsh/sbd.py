@@ -474,7 +474,8 @@ class SBDTimeout(object):
         """
         Load necessary configurations for both disk-based/disk-less sbd
         """
-        self.two_node_without_qdevice = utils.is_2node_cluster_without_qdevice()
+        cfg = corosync.CorosyncConfig.load()
+        self.two_node_without_qdevice = len(cfg.nodes.list()) == 2 and not cfg.is_qdevice_configured()
         self.crashdump_watchdog_timeout = SBDUtils.get_crashdump_watchdog_timeout()
         dev_list = SBDUtils.get_sbd_device_from_config()
         self.sbd_devices = dev_list
@@ -1683,8 +1684,7 @@ class SBDManager:
         Give warning when configuring diskless sbd
         """
         if SBDUtils.is_using_diskless_sbd():
-            vote_dict = utils.get_quorum_votes_dict()
-            expected_vote = int(vote_dict.get('Expected', 0))
+            expected_vote = corosync.query_quorum_info().expected_votes
             if expected_vote < SBDManager.DISKLESS_SBD_MIN_EXPECTED_VOTE:
                 logger.warning('%s', SBDManager.DISKLESS_SBD_WARNING)
 
