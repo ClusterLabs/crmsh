@@ -59,6 +59,29 @@ def test_query_qdevice_status(mock_configured, mock_run):
     mock_run.assert_called_once_with("corosync-qdevice-tool -sv")
 
 
+@mock.patch("crmsh.sh.cluster_shell")
+def test_query_cpg_status(mock_shell):
+    mock_shell.return_value.get_stdout_or_raise_error.return_value = (
+        "Group Name             PID         Node ID\n"
+        "crmd\x00\n"
+        "                     15064               1 (192.168.122.241)\n"
+        "stonith-ng\n"
+        "                     15060               1 (192.168.122.241)\n"
+        "sbd:cluster\n"
+        "                     15000               1 (192.168.122.241)\n"
+    )
+    assert corosync.query_cpg_status() == (
+        "Group Name             PID         Node ID\n"
+        "crmd  (pacemaker-controld)\n"
+        "                     15064               1 (192.168.122.241)\n"
+        "stonith-ng  (pacemaker-fenced)\n"
+        "                     15060               1 (192.168.122.241)\n"
+        "sbd:cluster\n"
+        "                     15000               1 (192.168.122.241)"
+    )
+    mock_shell.return_value.get_stdout_or_raise_error.assert_called_once_with("corosync-cpgtool -e")
+
+
 @mock.patch('subprocess.run')
 @mock.patch("crmsh.corosync.query_ring_status")
 def test_query_status_ring(mock_ring_status, mock_run):
