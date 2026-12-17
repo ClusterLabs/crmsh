@@ -194,12 +194,33 @@ def query_qnetd_status():
         return utils.to_ascii(qnetd_result_stdout)
 
 
+# Pacemaker joins CPG groups named by the legacy message types,
+# not by the daemon names
+CPG_GROUP_DAEMONS = {
+    "cib": "pacemaker-based",
+    "crmd": "pacemaker-controld",
+    "stonith-ng": "pacemaker-fenced",
+    "attrd": "pacemaker-attrd",
+}
+
+
 def query_cpg_status():
     """
     Query corosync cpg status
     """
     cmd = "corosync-cpgtool -e"
-    return sh.cluster_shell().get_stdout_or_raise_error(cmd)
+    out = sh.cluster_shell().get_stdout_or_raise_error(cmd)
+    return "\n".join(_annotate_cpg_group(line) for line in out.splitlines())
+
+
+def _annotate_cpg_group(line):
+    """
+    Append the pacemaker daemon name to a legacy CPG group name line
+    """
+    group = line.rstrip("\x00 \t")
+    if group in CPG_GROUP_DAEMONS:
+        return f"{group}  ({CPG_GROUP_DAEMONS[group]})"
+    return line
 
 
 STATUS_FUNC_DICT = {
