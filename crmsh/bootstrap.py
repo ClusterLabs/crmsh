@@ -1343,19 +1343,20 @@ def config_corosync_conf() -> None:
     """
     if _global_variables.args.yes_to_all:
         logger.info(f"Configuring corosync({_global_variables.args.transport})")
-    inst = corosync.ConfParser(config_data=corosync.COROSYNC_CONF_TEMPLATE)
+    cfg = corosync.CorosyncConfig.from_template()
 
     if _global_variables.ipv6:
-        inst.set("totem.ip_version", "ipv6")
-    inst.set("totem.cluster_name", _global_variables.args.cluster_name)
-    inst.set("totem.transport", _global_variables.args.transport)
+        cfg.ip_version = "ipv6"
+    cfg.cluster_name = _global_variables.args.cluster_name
+    cfg.transport = _global_variables.args.transport
     ringXaddr_list = get_address_list()
-    for i, ip in enumerate(ringXaddr_list):
-        inst.set("nodelist.node.ring{}_addr".format(i), ip)
-    inst.set("nodelist.node.name", utils.this_node())
-    inst.set("nodelist.node.nodeid", "1")
+    cfg.nodes.add(
+        name=utils.this_node(),
+        addrs=dict(enumerate(ringXaddr_list)),
+        nodeid=1,
+    )
 
-    inst.save(corosync.conf())
+    cfg.save(corosync.conf())
 
 
 def init_corosync() -> None:
@@ -1960,7 +1961,11 @@ def join_cluster(seed_host, remote_user):
 
     init_network()
 
-    link_number = corosync.get_link_number()
+    cfg = corosync.CorosyncConfig.load()
+    active_links = cfg.links.active_linknumbers()
+    link_number = len(active_links) if active_links else 1
+    if not active_links:
+        active_links = list(range(link_number))
     join_link_number = len(_global_variables.default_ip_list)
     # the join link number can't be greater than the peer's link number
     # or less than the peer's link number if -y is set
@@ -1975,24 +1980,38 @@ def join_cluster(seed_host, remote_user):
 
     _global_variables.sbd_manager.join_sbd(seed_host)
 
+    ring_addrs: dict[int, str] = {}
     ringXaddr_res = []
-    for i in range(link_number):
+    for link_idx in active_links:
         while True:
             ringXaddr = prompt_for_string(
-                    'Address for ring{}'.format(i),
+                    'Address for ring{}'.format(link_idx),
                     default=pick_default_value(_global_variables.default_ip_list, ringXaddr_res),
                     valid_func=Validation.valid_ucast_ip,
                     prev_value=ringXaddr_res)
             if not ringXaddr:
-                error("No value for ring{}".format(i))
+                error("No value for ring{}".format(link_idx))
             ringXaddr_res.append(ringXaddr)
+            ring_addrs[link_idx] = ringXaddr
             break
     print("")
     invoke("rm -f /var/lib/pacemaker/cib/*")
-    try:
-        corosync.add_node_config(ringXaddr_res)
-    except corosync.IPAlreadyConfiguredError as e:
-        logger.warning(e)
+    existing_local = cfg.nodes.local()
+    if existing_local is not None:
+        logger.warning(
+            "Node %s is already configured in %s, skipping nodelist update",
+            existing_local.name or utils.this_node(),
+            corosync.conf(),
+        )
+    else:
+        try:
+            cfg.nodes.add(
+                name=utils.this_node(),
+                addrs=ring_addrs,
+            )
+            cfg.save()
+        except corosync.DuplicateAddressError as e:
+            utils.fatal(f"IP {e.address} is already configured in {corosync.conf()}")
     sync_path(corosync.conf(), seed_host)
     shell.get_stdout_or_raise_error('corosync-cfgtool -R', seed_host)
 
@@ -2119,16 +2138,18 @@ def remove_node_from_cluster(node, dead_node=False):
         utils.fatal("Failed to remove {}.".format(node))
 
     # Remove node from nodelist
-    if corosync.get_values("nodelist.node.ring0_addr"):
-        if corosync.del_node_by_name(node):
-            pass
-        elif nodeid and corosync.del_node_by_nodeid(nodeid):
-            pass
-        else:
+    cfg = corosync.CorosyncConfig.load()
+    if cfg.nodes.list():
+        removed = cfg.nodes.remove(name=node)
+        if removed is None and nodeid:
+            removed = cfg.nodes.remove(nodeid=nodeid)
+        if removed is None:
             node_ips = network_utils.get_cluster_node_ips(node)
             node_ips.append(node)
-            if not corosync.del_node(node_ips):
-                utils.fatal("Failed to remove node {} from corosync configuration".format(node))
+            removed = cfg.nodes.remove(addrs=node_ips)
+        if removed is None:
+            utils.fatal("Failed to remove node {} from corosync configuration".format(node))
+        cfg.save()
 
     corosync.configure_two_node(removing=True)
     logger.info("Propagating configuration changes across the remaining nodes")

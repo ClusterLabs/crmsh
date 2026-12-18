@@ -804,115 +804,160 @@ nodelist {
 """
 
 
-@mock.patch("crmsh.corosync.ConfParser")
-def test_del_node_by_name(mock_parser):
-    mock_inst = mock.Mock()
-    mock_parser.return_value = mock_inst
-    mock_inst.get_all.return_value = ["node1", "node2"]
-
-    assert corosync.del_node_by_name("node2") is True
-    mock_inst.get_all.assert_called_once_with("nodelist.node.name")
-    mock_inst.remove.assert_called_once_with("nodelist.node", 1)
-    mock_inst.save.assert_called_once()
-
-
-@mock.patch("crmsh.corosync.ConfParser")
-def test_del_node_by_name_not_found(mock_parser):
-    mock_inst = mock.Mock()
-    mock_parser.return_value = mock_inst
-    mock_inst.get_all.return_value = ["node1", "node2"]
-
-    assert corosync.del_node_by_name("node3") is False
-
-
-@mock.patch("crmsh.corosync.ConfParser")
-def test_del_node_by_nodeid(mock_parser):
-    mock_inst = mock.Mock()
-    mock_parser.return_value = mock_inst
-    mock_inst.get_all.return_value = ["1", "2"]
-
-    assert corosync.del_node_by_nodeid(2) is True
-    mock_inst.get_all.assert_called_once_with("nodelist.node.nodeid")
-    mock_inst.remove.assert_called_once_with("nodelist.node", 1)
-    mock_inst.save.assert_called_once()
-
-
-@mock.patch("crmsh.corosync.ConfParser")
-def test_del_node_by_nodeid_not_found(mock_parser):
-    mock_inst = mock.Mock()
-    mock_parser.return_value = mock_inst
-    mock_inst.get_all.return_value = ["1", "2"]
-
-    assert corosync.del_node_by_nodeid(99) is False
-
-
-@mock.patch("crmsh.corosync.ConfParser")
-def test_del_node_list(mock_parser):
-    mock_inst = mock.Mock()
-    mock_parser.return_value = mock_inst
-    mock_inst.get_all.return_value = ["10.16.35.101", "10.16.35.102", "10.16.35.103"]
-
-    assert corosync.del_node(["10.16.35.200", "10.16.35.103"]) is True
-    mock_inst.get_all.assert_called_once_with("nodelist.node.ring0_addr")
-    mock_inst.remove.assert_called_once_with("nodelist.node", 2)
-    mock_inst.save.assert_called_once()
-
-
-@mock.patch("crmsh.corosync.ConfParser")
-def test_del_node_not_found(mock_parser):
-    mock_inst = mock.Mock()
-    mock_parser.return_value = mock_inst
-    mock_inst.get_all.return_value = ["10.16.35.101", "10.16.35.102"]
-
-    assert corosync.del_node(["10.16.35.200", "10.16.35.201"]) is False
-
-
-@mock.patch("crmsh.corosync.ConfParser")
-def test_del_node_two_node_update(mock_parser):
-    mock_inst = mock.Mock()
-    mock_parser.return_value = mock_inst
-    mock_inst.get_all.return_value = ["1", "2", "3"]
-
-    assert corosync.del_node_by_nodeid(3) is True
-    mock_inst.remove.assert_called_once_with("nodelist.node", 2)
-    mock_inst.save.assert_called_once()
-
-
-@mock.patch("crmsh.corosync.ConfParser")
-def test_del_node_qdevice_net(mock_parser):
-    mock_inst = mock.Mock()
-    mock_parser.return_value = mock_inst
-    mock_inst.get_all.return_value = ["1", "2", "3"]
-
-    assert corosync.del_node_by_nodeid(3) is True
-    mock_inst.remove.assert_called_once_with("nodelist.node", 2)
-    mock_inst.save.assert_called_once()
+def _make_corosync_cfg(nodes=None, transport='knet'):
+    dom = {
+        'totem': {'version': '2', 'secauth': 'on', 'transport': transport},
+        'quorum': {'provider': 'corosync_votequorum'},
+    }
+    if nodes is not None:
+        dom['nodelist'] = {'node': nodes}
+    return corosync.CorosyncConfig(dom, None)
 
 
 @mock.patch("crmsh.utils.this_node")
-@mock.patch("crmsh.corosync.ConfParser.get_values")
-def test_get_local_node_ring_addresses(mock_get_values, mock_this_node):
+@mock.patch("crmsh.corosync.CorosyncConfig.load")
+def test_get_local_node_ring_addresses(mock_load, mock_this_node):
     mock_this_node.return_value = "node1"
-    mock_get_values.return_value = [
+    mock_load.return_value = _make_corosync_cfg([
         {"name": "node1", "ring0_addr": "192.168.1.10", "ring1_addr": "10.0.0.10"},
-        {"name": "node2", "ring0_addr": "192.168.1.20", "ring1_addr": "10.0.0.20"}
-    ]
+        {"name": "node2", "ring0_addr": "192.168.1.20", "ring1_addr": "10.0.0.20"},
+    ])
     res = corosync._get_local_node_ring_addresses()
     assert res == ["192.168.1.10", "10.0.0.10"]
 
 
 @mock.patch("crmsh.network_utils.InterfacesInfo.ip_in_local")
 @mock.patch("crmsh.utils.this_node")
-@mock.patch("crmsh.corosync.ConfParser.get_values")
-def test_get_local_node_ring_addresses_fallback(mock_get_values, mock_this_node, mock_ip_in_local):
+@mock.patch("crmsh.corosync.CorosyncConfig.load")
+def test_get_local_node_ring_addresses_fallback(mock_load, mock_this_node, mock_ip_in_local):
     mock_this_node.return_value = "local_hostname"
-    mock_get_values.return_value = [
+    mock_load.return_value = _make_corosync_cfg([
         {"ring0_addr": "192.168.1.10"},
-        {"ring0_addr": "192.168.1.20"}
-    ]
+        {"ring0_addr": "192.168.1.20"},
+    ])
     mock_ip_in_local.side_effect = lambda ip: ip == "192.168.1.10"
     res = corosync._get_local_node_ring_addresses()
     assert res == ["192.168.1.10"]
+
+
+class TestCorosyncConfigAndNodeManager(unittest.TestCase):
+    def test_from_template_and_properties(self):
+        cfg = corosync.CorosyncConfig.from_template()
+        self.assertEqual("knet", cfg.transport)
+        self.assertIsNone(cfg.cluster_name)
+        self.assertIsNone(cfg.ip_version)
+        self.assertFalse(cfg.is_qdevice_configured())
+
+        cfg.cluster_name = "hacluster"
+        cfg.transport = "knet"
+        cfg.ip_version = "ipv6"
+        cfg.set_two_node(True)
+        cfg.set_totem_option("token", 5000)
+
+        self.assertEqual("hacluster", cfg.cluster_name)
+        self.assertEqual("ipv6", cfg.ip_version)
+        self.assertEqual(1, cfg.dom["quorum"]["two_node"])
+        self.assertEqual(5000, cfg.dom["totem"]["token"])
+
+        with self.assertRaises(ValueError):
+            cfg.set_totem_option("interface", [])
+        with self.assertRaises(ValueError):
+            cfg.set_totem_option("a.b", 1)
+
+    def test_node_add_list_get_remove(self):
+        cfg = corosync.CorosyncConfig.from_template()
+        self.assertEqual([], cfg.nodes.list())
+        self.assertEqual(1, cfg.nodes.free_nodeid())
+
+        n1 = cfg.nodes.add("node1", {0: "192.0.2.1", 1: "192.0.2.101"})
+        self.assertEqual(1, n1.nodeid)
+        self.assertEqual("node1", n1.name)
+        self.assertEqual({0: "192.0.2.1", 1: "192.0.2.101"}, n1.addrs)
+        self.assertEqual(2, cfg.nodes.free_nodeid())
+
+        n2 = cfg.nodes.add("node2", {0: "192.0.2.2", 1: "192.0.2.102"})
+        self.assertEqual(2, n2.nodeid)
+        self.assertEqual(2, len(cfg.nodes.list()))
+        self.assertEqual(n1, cfg.nodes.get(name="node1"))
+        self.assertEqual(n2, cfg.nodes.get(nodeid=2))
+        self.assertEqual(n2, cfg.nodes.get(addr="192.0.2.102"))
+
+        removed = cfg.nodes.remove(name="node1")
+        self.assertEqual(n1, removed)
+        self.assertEqual([n2], cfg.nodes.list())
+        self.assertEqual(1, cfg.nodes.free_nodeid())
+
+    def test_node_add_sparse_links_after_link_removal(self):
+        cfg = _make_corosync_cfg([
+            {"nodeid": "1", "name": "node1", "ring0_addr": "192.0.2.1", "ring1_addr": "192.0.2.101"},
+            {"nodeid": "2", "name": "node2", "ring0_addr": "192.0.2.2", "ring1_addr": "192.0.2.102"},
+        ])
+        cfg.links.remove_link(0)
+        self.assertEqual([1], cfg.links.active_linknumbers())
+
+        with self.assertRaises(corosync.MissingLinksError) as ctx:
+            cfg.nodes.add("node3", {0: "192.0.2.3"})
+        self.assertEqual([1], ctx.exception.linknumbers)
+
+        with self.assertRaises(corosync.UnexpectedLinksError) as ctx2:
+            cfg.nodes.add("node3", {0: "192.0.2.3", 1: "192.0.2.103"})
+        self.assertEqual([0], ctx2.exception.linknumbers)
+
+        n3 = cfg.nodes.add("node3", {1: "192.0.2.103"})
+        self.assertEqual(3, n3.nodeid)
+        self.assertEqual({1: "192.0.2.103"}, n3.addrs)
+
+    def test_node_add_duplicate_checks(self):
+        cfg = corosync.CorosyncConfig.from_template()
+        cfg.nodes.add("node1", {0: "fd00:a0::1"}, nodeid=1)
+
+        with self.assertRaises(corosync.DuplicateNodeError):
+            cfg.nodes.add("node1", {0: "fd00:a0::2"})
+
+        with self.assertRaises(corosync.DuplicateNodeError):
+            cfg.nodes.add("node2", {0: "fd00:a0::2"}, nodeid=1)
+
+        with self.assertRaises(corosync.DuplicateAddressError):
+            cfg.nodes.add("node2", {0: "fd00:00a0:0000:0000:0000:0000:0000:0001"})
+
+    def test_node_remove_by_non_ring0_addr_and_set_name(self):
+        cfg = _make_corosync_cfg([
+            {"nodeid": "1", "ring0_addr": "192.0.2.1", "ring2_addr": "192.0.2.201"},
+            {"nodeid": "2", "ring0_addr": "192.0.2.2", "ring2_addr": "192.0.2.202"},
+        ])
+        self.assertTrue(cfg.nodes.set_name(1, "node1"))
+        self.assertFalse(cfg.nodes.set_name(99, "nobody"))
+        self.assertEqual("node1", cfg.nodes.get(nodeid=1).name)
+
+        removed = cfg.nodes.remove(addrs=["192.0.2.202"])
+        self.assertIsNotNone(removed)
+        self.assertEqual(2, removed.nodeid)
+        self.assertEqual(1, len(cfg.nodes.list()))
+
+        self.assertIsNone(cfg.nodes.remove(name="nonexistent"))
+        self.assertIsNone(cfg.nodes.remove(nodeid=99))
+        self.assertIsNotNone(cfg.nodes.remove(nodeid=1))
+        self.assertEqual([], cfg.nodes.list())
+
+    def test_node_parsing_malformed_ints_and_remove_preserves_quorum_votes(self):
+        cfg = _make_corosync_cfg([
+            {"nodeid": "abc", "name": "bad", "ring0_addr": "192.0.2.1", "quorum_votes": ""},
+            {"nodeid": "2", "name": "weighted", "ring0_addr": "192.0.2.2", "quorum_votes": "3"},
+        ])
+        nodes = cfg.nodes.list()
+        self.assertEqual(2, len(nodes))
+        self.assertIsNone(nodes[0].nodeid)
+        self.assertIsNone(nodes[0].quorum_votes)
+        self.assertEqual(2, nodes[1].nodeid)
+        self.assertEqual(3, nodes[1].quorum_votes)
+
+        ip_map = cfg._canonical_ip_map()
+        self.assertEqual((None, 0), ip_map[corosync._canonical_addr("192.0.2.1")])
+        self.assertEqual((2, 0), ip_map[corosync._canonical_addr("192.0.2.2")])
+
+        removed = cfg.nodes.remove(name="weighted")
+        self.assertIsNotNone(removed)
+        self.assertEqual(3, removed.quorum_votes)
 
 
 @mock.patch("crmsh.network_utils.get_nic_by_subnet_of_addr")
@@ -927,6 +972,18 @@ def test_get_corosync_interfaces(mock_get_addrs, mock_get_nic):
 def test_corosync_conf_template_secauth():
     inst = corosync.ConfParser(config_data=corosync.COROSYNC_CONF_TEMPLATE)
     assert inst.get("totem.secauth") == "on"
+
+
+def test_corosync_config_load_remembers_path_for_save(tmp_path):
+    conf_file = tmp_path / "custom_corosync.conf"
+    conf_file.write_text(corosync.COROSYNC_CONF_TEMPLATE, encoding="utf-8")
+
+    cfg = corosync.CorosyncConfig.load(str(conf_file))
+    cfg.cluster_name = "updated-cluster"
+    cfg.save()
+
+    reloaded = corosync.CorosyncConfig.load(str(conf_file))
+    assert reloaded.cluster_name == "updated-cluster"
 
 
 if __name__ == '__main__':
