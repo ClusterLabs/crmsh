@@ -159,7 +159,6 @@ class LazyHelpEntryFromCli(HelpEntry):
     def long_help(self):
         args = ['crm']
         args.extend(self._cmd_args)
-        args.append('--help-without-redirect')
         rc, stdout, _ = ShellUtils.get_stdout_stderr(args, shell=False, mix_stderr=True)
         return stdout
 
@@ -189,6 +188,11 @@ HELP_FILE = os.path.join(config.path.sharedir, 'crm.8.adoc')
 
 _DEFAULT = HelpEntry('No help available', long_help='', generated=True)
 _REFERENCE_RE = re.compile(r'<<[^,]+,(.+)>>')
+
+# topics whose help text is generated from the output of crm
+_TOPIC_CLI_ARGS = {
+    'CommandLine': ['--help'],
+}
 
 # loaded on demand
 # _LOADED is set to True when an attempt
@@ -422,13 +426,16 @@ def _load_help():
             long_help = long_help.split('\n', 1)[1]
         name = entry['name']
         if entry['type'] == 'topic':
-            _TOPICS[name] = HelpEntry(short_help, long_help.rstrip())
+            if entry['from_cli'] and name in _TOPIC_CLI_ARGS:
+                _TOPICS[name] = LazyHelpEntryFromCli(short_help, _TOPIC_CLI_ARGS[name])
+            else:
+                _TOPICS[name] = HelpEntry(short_help, long_help.rstrip())
         elif entry['type'] == 'level':
             _COMMAND_TREE.children[name] = SubcommandTreeNode(name, HelpEntry(short_help, long_help.rstrip()), dict())
         elif entry['type'] == 'command':
             subcommand = entry['subcommand']
             if entry['from_cli']:
-                help_entry = LazyHelpEntryFromCli(short_help, subcommand)
+                help_entry = LazyHelpEntryFromCli(short_help, [*subcommand, '--help-without-redirect'])
             else:
                 help_entry = HelpEntry(short_help, long_help.rstrip())
             level = _COMMAND_TREE.make_sublevel_recursively(subcommand[:-1])
