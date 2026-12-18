@@ -662,7 +662,7 @@ class QDevice(object):
 
         if self.qdevice_reload_policy == QdevicePolicy.QDEVICE_RELOAD:
             logger.info("Reloading cluster configuration before starting corosync-qdevice.service")
-            sh.cluster_shell().get_stdout_or_raise_error("corosync-cfgtool -R")
+            corosync.reload()
             logger.info("Starting corosync-qdevice.service in cluster")
             utils.cluster_run_cmd("systemctl restart corosync-qdevice")
         elif self.qdevice_reload_policy == QdevicePolicy.QDEVICE_RESTART:

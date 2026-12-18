@@ -6,7 +6,6 @@ import ipaddress
 import json
 import logging
 import re
-import subprocess
 import os
 import sys
 import typing
@@ -100,8 +99,9 @@ class Link(command.UI):
         """
         Show link configurations.
         """
-        lm = self.__load_and_validate_links()
-        for link in lm.links():
+        cfg = corosync.CorosyncConfig.load()
+        self.__ensure_knet_transport(cfg)
+        for link in cfg.links.links():
             if link is None:
                 continue
             print(f'Link {link.linknumber}:\n  Node addresses:')
@@ -117,7 +117,9 @@ class Link(command.UI):
             print('')
 
     def do_update(self, context, *argv):
-        lm = self.__load_and_validate_links()
+        cfg = corosync.CorosyncConfig.load()
+        self.__ensure_knet_transport(cfg)
+        lm = cfg.links
         try:
             args = LinkArgumentParser().parse(True, True, argv)
         except LinkArgumentParser.SyntaxException as e:
@@ -137,19 +139,21 @@ class Link(command.UI):
             logger.info("Nothing is updated.")
         else:
             try:
+                lm.update_node_addr(args.linknumber, node_addresses)
                 self.__save_changed_config(
-                    lm,
-                    lm.update_node_addr(args.linknumber, node_addresses),
+                    cfg,
                     reload=not args.nodes,    # changes to node addresses are not hot reloadable
                 )
-            except corosync.LinkManager.DuplicatedNodeAddressException as e:
+            except corosync.DuplicateAddressError as e:
                 node1 = next(x.name for x in nodes if x.nodeid == e.node1)
                 node2 = next(x.name for x in nodes if x.nodeid == e.node2)
                 logger.error('Duplicated ip address %s: used for both %s and %s.', e.address, node1, node2)
                 return False
 
     def do_add(self, context, *argv):
-        lm = self.__load_and_validate_links()
+        cfg = corosync.CorosyncConfig.load()
+        self.__ensure_knet_transport(cfg)
+        lm = cfg.links
         try:
             args = LinkArgumentParser().parse(False, False, argv)
         except LinkArgumentParser.SyntaxException as e:
@@ -165,18 +169,18 @@ class Link(command.UI):
                 logger.error(f'Unknown node {name}.')
             node_addresses[nodeid] = addr
         try:
+            lm.add_link(node_addresses, args.options)
             self.__save_changed_config(
-                lm,
-                lm.add_link(node_addresses, args.options),
+                cfg,
                 reload=True,
             )
-        except corosync.LinkManager.MissingNodesException as e:
+        except corosync.MissingNodesError as e:
             for nodeid in e.nodeids:
                 name = next(x.name for x in nodes if x.nodeid == nodeid)
                 logger.error('The address of node %s is not specified.', name)
             logger.error('The address of all nodes must be specified when adding a new link.')
             return False
-        except corosync.LinkManager.DuplicatedNodeAddressException as e:
+        except corosync.DuplicateAddressError as e:
             node1 = next(x.name for x in nodes if x.nodeid == e.node1)
             node2 = next(x.name for x in nodes if x.nodeid == e.node2)
             logger.error('Duplicated ip address %s=%s: already used for %s=%s.', node1, e.address, node2, e.address)
@@ -184,19 +188,19 @@ class Link(command.UI):
 
 
     @command.completers(completers.call(lambda: [
-        str(link.linknumber)
-        for link in corosync.LinkManager.load_config_file().links()
-        if link
+        str(ln)
+        for ln in corosync.CorosyncConfig.load().links.active_linknumbers()
     ]))
     def do_remove(self, context, linknumber: str):
         if not linknumber.isdecimal():
             raise ValueError(f'Invalid linknumber: {linknumber}')
         linknumber = int(linknumber)
-        lm = self.__load_and_validate_links()
-        self._check_link_removable(lm, linknumber)
+        cfg = corosync.CorosyncConfig.load()
+        self.__ensure_knet_transport(cfg)
+        self._check_link_removable(cfg.links, linknumber)
+        cfg.links.remove_link(linknumber)
         self.__save_changed_config(
-            lm,
-            lm.remove_link(linknumber),
+            cfg,
             reload=True,
         )
 
@@ -248,15 +252,13 @@ class Link(command.UI):
                 raise ValueError(f'{addr} is not a configured interface address on node {node}.')
 
     @staticmethod
-    def __load_and_validate_links():
-        lm = corosync.LinkManager.load_config_file()
-        if lm.totem_transport() != 'knet':
+    def __ensure_knet_transport(cfg: corosync.CorosyncConfig) -> None:
+        if cfg.transport != 'knet':
             raise ValueError('Corosync is not using knet transport')
-        return lm
 
     @staticmethod
-    def __save_changed_config(linkmanager, dom, reload: bool):
-        linkmanager.write_config_file(dom)
+    def __save_changed_config(cfg: corosync.CorosyncConfig, reload: bool):
+        cfg.save()
         nodes = utils.list_cluster_nodes()
         nodes.remove(utils.this_node())
         logger.info('Synchronizing corosync.conf in the cluster...')
@@ -265,9 +267,10 @@ class Link(command.UI):
         if not ServiceManager().service_is_active("corosync.service"):
             return
         elif reload:
-            result = subprocess.run(['corosync-cfgtool', '-R'])
-            if 0 != result.returncode:
-                raise ValueError('Failed to reload corosync.conf.')
+            try:
+                corosync.reload()
+            except ValueError as e:
+                raise ValueError(f'Failed to reload corosync.conf: {e}') from e
         else:
             logger.warning('Restarting corosync.service is needed to apply the changes, ie. crm cluster restart --all')
 
@@ -305,7 +308,12 @@ class Corosync(command.UI):
         '''
         Reload the corosync configuration
         '''
-        return corosync.cfgtool('-R')[0] == 0
+        try:
+            corosync.reload()
+            return True
+        except ValueError as err:
+            logger.error(str(err))
+            return False
 
     @command.skill_level('administrator')
     @command.completers_repeating(
@@ -398,7 +406,9 @@ class Corosync(command.UI):
         corosync_conf_file = corosync.conf()
         with utils.create_tempfile(dir=os.path.dirname(corosync_conf_file)) as temp_file:
             shutil.copyfile(corosync_conf_file, temp_file)
-            corosync.ConfParser.set_value(path, value, index=index, config_file=temp_file)
+            parser = corosync.ConfParser(config_file=temp_file)
+            parser.set(path, value, index=index)
+            parser.save()
             if corosync.is_valid_corosync_conf(temp_file):
                 os.rename(temp_file, corosync_conf_file)
                 self._note_for_push()

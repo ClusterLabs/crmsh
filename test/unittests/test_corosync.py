@@ -254,33 +254,38 @@ def test_query_qnetd_status_copy(mock_load,
     mock_parallax_call.assert_called_once_with(["10.10.10.123"], "corosync-qnetd-tool -lv -c hacluster")
 
 
-@mock.patch('crmsh.corosync.get_corosync_value_dict')
-def test_token_and_consensus_timeout(mock_get_dict):
-    mock_get_dict.return_value = {"token": 10, "consensus": 12}
-    assert corosync.token_and_consensus_timeout() == 22
+@mock.patch('crmsh.sh.ClusterShell.get_stdout_or_raise_error')
+def test_reload(mock_run):
+    corosync.reload()
+    mock_run.assert_called_once_with("corosync-cfgtool -R", None)
 
 
-@mock.patch('crmsh.corosync.get_corosync_value')
-def test_get_corosync_value_dict(mock_get_value):
+@mock.patch('crmsh.sh.ClusterShell.get_stdout_or_raise_error')
+def test_reload_remote(mock_run):
+    corosync.reload("node2")
+    mock_run.assert_called_once_with("corosync-cfgtool -R", "node2")
+
+
+@mock.patch('crmsh.corosync._get_runtime_config_value')
+def test_token_and_consensus_timeout(mock_get_value):
     mock_get_value.side_effect = ["10000", None]
-    res = corosync.get_corosync_value_dict()
-    assert res == {"token": 10, "consensus": 12}
+    assert corosync.token_and_consensus_timeout() == 22
 
 
 @mock.patch('crmsh.corosync.ConfParser')
 @mock.patch('crmsh.sh.ClusterShell.get_stdout_or_raise_error')
-def test_get_corosync_value_raise(mock_run, mock_parser):
+def test_get_runtime_config_value_raise(mock_run, mock_parser):
     mock_run.side_effect = ValueError
     mock_parser.return_value.get.return_value = None
-    assert corosync.get_corosync_value("xxx") is None
+    assert corosync._get_runtime_config_value("xxx") is None
     mock_run.assert_called_once_with("corosync-cmapctl runtime.config.xxx")
     mock_parser.return_value.get.assert_called_once_with("xxx")
 
 
 @mock.patch('crmsh.sh.ClusterShell.get_stdout_or_raise_error')
-def test_get_corosync_value(mock_run):
+def test_get_runtime_config_value(mock_run):
     mock_run.return_value = "totem.token = 10000"
-    assert corosync.get_corosync_value("totem.token") == "10000"
+    assert corosync._get_runtime_config_value("totem.token") == "10000"
     mock_run.assert_called_once_with("corosync-cmapctl runtime.config.totem.token")
 
 
@@ -333,24 +338,14 @@ class TestLinkLoadOptions(unittest.TestCase):
         self.assertEqual('sctp', link.knet_transport)
 
 
-class TestLinkManagerGetTotemTransport(unittest.TestCase):
-    def test_get_value_from_config(self):
-        lm = corosync.LinkManager({'totem': {'transport': 'udpu'}})
-        self.assertEqual('udpu', lm.totem_transport())
-
-    def test_get_value_from_default(self):
-        lm = corosync.LinkManager({'totem': {'foo': 'bar'}})
-        self.assertEqual('knet', lm.totem_transport())
-
-
 class TestLinkManagerShowLinks(unittest.TestCase):
     def test_non_knet(self):
-        lm = corosync.LinkManager({'totem': {'transport': 'udpu'}})
+        lm = corosync.CorosyncConfig({'totem': {'transport': 'udpu'}}, None).links
         with self.assertRaises(AssertionError):
             lm.links()
 
     def test_link_without_options(self):
-        lm = corosync.LinkManager({
+        lm = corosync.CorosyncConfig({
             'totem': {
                 'interface': [{
                     'linknumber': '0',
@@ -382,7 +377,7 @@ class TestLinkManagerShowLinks(unittest.TestCase):
                     'ring2_addr': '192.0.2.202',
                 }]
             }
-        })
+        }, None).links
         links = lm.links()
         self.assertEqual(8, len(links))
         self.assertTrue(all(links[i] is None for i in [1, 4, 5, 6, 7]))
@@ -397,7 +392,7 @@ class TestLinkManagerShowLinks(unittest.TestCase):
         self.assertEqual('sctp', links[2].knet_transport)
 
     def test_only_one_node(self):
-        lm = corosync.LinkManager({
+        lm = corosync.CorosyncConfig({
             'nodelist': {
                 'node': [{
                     'nodeid': '1',
@@ -405,7 +400,7 @@ class TestLinkManagerShowLinks(unittest.TestCase):
                     'ring0_addr': '192.0.2.1',
                 }]
             }
-        })
+        }, None).links
         links = lm.links()
         self.assertEqual(8, len(links))
         self.assertTrue(all(links[i] is None for i in range(1, 8)))
@@ -451,10 +446,12 @@ class TestLinkManagerUpdateLink(unittest.TestCase):
     }
 
     def setUp(self):
-        self.lm = corosync.LinkManager(copy.deepcopy(self.ORIGINAL))
+        self.cfg = corosync.CorosyncConfig(copy.deepcopy(self.ORIGINAL), None)
+        self.lm = self.cfg.links
 
     def test_update_and_add_new_option(self):
-        dom = self.lm.update_link(0, {'knet_transport': 'sctp', 'knet_link_priority': '2'})
+        self.lm.update_link(0, {'knet_transport': 'sctp', 'knet_link_priority': '2'})
+        dom = self.cfg.dom
         self.assertEqual(2, len(dom['totem']['interface']))
         self.assertDictEqual({
             'linknumber': '0',
@@ -465,7 +462,8 @@ class TestLinkManagerUpdateLink(unittest.TestCase):
         self.assertDictEqual(self.ORIGINAL['nodelist'], dom['nodelist'])
 
     def test_add_new_interface_section(self):
-        dom = self.lm.update_link(1, {'knet_link_priority': '2'})
+        self.lm.update_link(1, {'knet_link_priority': '2'})
+        dom = self.cfg.dom
         self.assertEqual(3, len(dom['totem']['interface']))
         self.assertDictEqual({
             'linknumber': '1',
@@ -476,14 +474,16 @@ class TestLinkManagerUpdateLink(unittest.TestCase):
         self.assertDictEqual(self.ORIGINAL['nodelist'], dom['nodelist'])
 
     def test_remove_option(self):
-        dom = self.lm.update_link(2, {'knet_transport': None})
+        self.lm.update_link(2, {'knet_transport': None})
+        dom = self.cfg.dom
         self.assertEqual(2, len(dom['totem']['interface']))
         self.assertEqual('2', dom['totem']['interface'][1]['linknumber'])
         self.assertNotIn('knet_transport', dom['totem']['interface'][1])
         self.assertDictEqual(self.ORIGINAL['nodelist'], dom['nodelist'])
 
     def test_remove_interface_section(self):
-        dom = self.lm.update_link(0, {'knet_link_priority': None})
+        self.lm.update_link(0, {'knet_link_priority': None})
+        dom = self.cfg.dom
         self.assertEqual(1, len(dom['totem']['interface']))
         self.assertEqual('2', dom['totem']['interface'][0]['linknumber'])
         self.assertDictEqual(self.ORIGINAL['nodelist'], dom['nodelist'])
@@ -494,7 +494,7 @@ class TestLinkManagerUpdateLink(unittest.TestCase):
         self.assertDictEqual({
             'linknumber': '0',
             'knet_link_priority': '1',
-        }, self.lm._config['totem']['interface'][0])
+        }, self.cfg.dom['totem']['interface'][0])
         with self.assertRaises(ValueError):
             self.lm.update_link(0, {'linknumber': '1'})
         with self.assertRaises(ValueError):
@@ -506,7 +506,7 @@ class TestLinkManagerUpdateLink(unittest.TestCase):
         self.assertDictEqual({
             'linknumber': '0',
             'knet_link_priority': '1',
-        }, self.lm._config['totem']['interface'][0])
+        }, self.cfg.dom['totem']['interface'][0])
         with self.assertRaises(ValueError):
             self.lm.update_link(0, {'linknumber': None})
         with self.assertRaises(ValueError):
@@ -543,7 +543,8 @@ class TestLinkManagerUpdateNodeAddr(unittest.TestCase):
     }
 
     def setUp(self):
-        self.lm = corosync.LinkManager(copy.deepcopy(self.ORIGINAL))
+        self.cfg = corosync.CorosyncConfig(copy.deepcopy(self.ORIGINAL), None)
+        self.lm = self.cfg.links
 
     def test_update_addr(self):
         self.lm.update_node_addr(
@@ -554,12 +555,12 @@ class TestLinkManagerUpdateNodeAddr(unittest.TestCase):
                 3: "192.0.2.67",
             }
         )
-        self.assertEqual('1', self.lm._config['nodelist']['node'][0]['nodeid'])
-        self.assertEqual('3', self.lm._config['nodelist']['node'][1]['nodeid'])
-        self.assertEqual('2', self.lm._config['nodelist']['node'][2]['nodeid'])
-        self.assertEqual('192.0.2.65', self.lm._config['nodelist']['node'][0]['ring1_addr'])
-        self.assertEqual('192.0.2.67', self.lm._config['nodelist']['node'][1]['ring1_addr'])
-        self.assertEqual('192.0.2.66', self.lm._config['nodelist']['node'][2]['ring1_addr'])
+        self.assertEqual('1', self.cfg.dom['nodelist']['node'][0]['nodeid'])
+        self.assertEqual('3', self.cfg.dom['nodelist']['node'][1]['nodeid'])
+        self.assertEqual('2', self.cfg.dom['nodelist']['node'][2]['nodeid'])
+        self.assertEqual('192.0.2.65', self.cfg.dom['nodelist']['node'][0]['ring1_addr'])
+        self.assertEqual('192.0.2.67', self.cfg.dom['nodelist']['node'][1]['ring1_addr'])
+        self.assertEqual('192.0.2.66', self.cfg.dom['nodelist']['node'][2]['ring1_addr'])
 
     def test_update_unchanged_addr(self):
         self.lm.update_node_addr(
@@ -570,16 +571,16 @@ class TestLinkManagerUpdateNodeAddr(unittest.TestCase):
                 3: "192.0.2.103",
             }
         )
-        self.assertListEqual(self.ORIGINAL['nodelist']['node'], self.lm._config['nodelist']['node'])
+        self.assertListEqual(self.ORIGINAL['nodelist']['node'], self.cfg.dom['nodelist']['node'])
 
     def test_update_duplicated_addr(self):
-        with self.assertRaises(corosync.LinkManager.DuplicatedNodeAddressException):
+        with self.assertRaises(corosync.DuplicateAddressError):
             self.lm.update_node_addr(1, {1: "192.0.2.1"})
-        with self.assertRaises(corosync.LinkManager.DuplicatedNodeAddressException):
+        with self.assertRaises(corosync.DuplicateAddressError):
             self.lm.update_node_addr(1, {1: "192.0.2.2"})
-        with self.assertRaises(corosync.LinkManager.DuplicatedNodeAddressException):
+        with self.assertRaises(corosync.DuplicateAddressError):
             self.lm.update_node_addr(1, {1: "192.0.2.102"})
-        with self.assertRaises(corosync.LinkManager.DuplicatedNodeAddressException):
+        with self.assertRaises(corosync.DuplicateAddressError):
             self.lm.update_node_addr(
                 1,
                 {
@@ -588,7 +589,7 @@ class TestLinkManagerUpdateNodeAddr(unittest.TestCase):
                     3: "192.0.2.65",
                 }
             )
-        with self.assertRaises(corosync.LinkManager.DuplicatedNodeAddressException):
+        with self.assertRaises(corosync.DuplicateAddressError):
             self.lm.update_node_addr(
                 1,
                 {
@@ -607,8 +608,8 @@ class TestLinkManagerUpdateNodeAddr(unittest.TestCase):
                     4: "192.0.2.66",
                 }
             )
-        self.assertEqual('1', self.lm._config['nodelist']['node'][0]['nodeid'])
-        self.assertEqual('192.0.2.101', self.lm._config['nodelist']['node'][0]['ring1_addr'])
+        self.assertEqual('1', self.cfg.dom['nodelist']['node'][0]['nodeid'])
+        self.assertEqual('192.0.2.101', self.cfg.dom['nodelist']['node'][0]['ring1_addr'])
 
     def test_update_unknown_link(self):
         with self.assertRaises(ValueError):
@@ -620,7 +621,7 @@ class TestLinkManagerUpdateNodeAddr(unittest.TestCase):
                     3: "192.0.2.67",
                 }
             )
-        self.assertDictEqual(self.ORIGINAL, self.lm._config)
+        self.assertDictEqual(self.ORIGINAL, self.cfg.dom)
 
 
 class TestLinkManagerRemoveLink(unittest.TestCase):
@@ -659,20 +660,21 @@ class TestLinkManagerRemoveLink(unittest.TestCase):
     }
 
     def setUp(self):
-        self.lm = corosync.LinkManager(copy.deepcopy(self.ORIGINAL))
+        self.cfg = corosync.CorosyncConfig(copy.deepcopy(self.ORIGINAL), None)
+        self.lm = self.cfg.links
 
     def test_remove(self):
         self.lm.remove_link(1)
-        self.assertEqual(2, len(self.lm._config['totem']['interface']))
-        self.assertEqual('0', self.lm._config['totem']['interface'][0]['linknumber'])
-        self.assertEqual('2', self.lm._config['totem']['interface'][1]['linknumber'])
-        self.assertEqual(3, len(self.lm._config['nodelist']['node']))
-        self.assertNotIn('ring1_addr', self.lm._config['nodelist']['node'][0])
-        self.assertNotIn('ring1_addr', self.lm._config['nodelist']['node'][1])
-        self.assertNotIn('ring1_addr', self.lm._config['nodelist']['node'][2])
-        self.assertEqual('192.0.2.201', self.lm._config['nodelist']['node'][0]['ring2_addr'])
-        self.assertEqual('192.0.2.203', self.lm._config['nodelist']['node'][1]['ring2_addr'])
-        self.assertEqual('192.0.2.202', self.lm._config['nodelist']['node'][2]['ring2_addr'])
+        self.assertEqual(2, len(self.cfg.dom['totem']['interface']))
+        self.assertEqual('0', self.cfg.dom['totem']['interface'][0]['linknumber'])
+        self.assertEqual('2', self.cfg.dom['totem']['interface'][1]['linknumber'])
+        self.assertEqual(3, len(self.cfg.dom['nodelist']['node']))
+        self.assertNotIn('ring1_addr', self.cfg.dom['nodelist']['node'][0])
+        self.assertNotIn('ring1_addr', self.cfg.dom['nodelist']['node'][1])
+        self.assertNotIn('ring1_addr', self.cfg.dom['nodelist']['node'][2])
+        self.assertEqual('192.0.2.201', self.cfg.dom['nodelist']['node'][0]['ring2_addr'])
+        self.assertEqual('192.0.2.203', self.cfg.dom['nodelist']['node'][1]['ring2_addr'])
+        self.assertEqual('192.0.2.202', self.cfg.dom['nodelist']['node'][2]['ring2_addr'])
 
     def test_remove_unknown_link(self):
         with self.assertRaises(ValueError):
@@ -681,10 +683,10 @@ class TestLinkManagerRemoveLink(unittest.TestCase):
     def test_remove_last_link(self):
         self.lm.remove_link(1)
         self.lm.remove_link(0)
-        self.assertEqual(1, len(self.lm._config['totem']['interface']))
-        self.assertIn('ring2_addr', self.lm._config['nodelist']['node'][0])
-        self.assertIn('ring2_addr', self.lm._config['nodelist']['node'][1])
-        self.assertIn('ring2_addr', self.lm._config['nodelist']['node'][2])
+        self.assertEqual(1, len(self.cfg.dom['totem']['interface']))
+        self.assertIn('ring2_addr', self.cfg.dom['nodelist']['node'][0])
+        self.assertIn('ring2_addr', self.cfg.dom['nodelist']['node'][1])
+        self.assertIn('ring2_addr', self.cfg.dom['nodelist']['node'][2])
         with self.assertRaises(ValueError):
             self.lm.remove_link(2)
 
@@ -750,8 +752,8 @@ class TestLinkManagerAddLink(unittest.TestCase):
             corosync.LinkNode(1, 'node1', '192.0.2.101'),
             corosync.LinkNode(2, 'node2', '192.0.2.102'),
         ])
-        lm = corosync.LinkManager(dict())
-        with self.assertRaises(corosync.LinkManager.MissingNodesException):
+        lm = corosync.CorosyncConfig(dict(), None).links
+        with self.assertRaises(corosync.MissingNodesError):
             lm.add_link({1: '192.0.2.201'}, dict())
         mock_upsert_node.assert_not_called()
         mock_update_link.assert_not_called()
@@ -762,7 +764,7 @@ class TestLinkManagerAddLink(unittest.TestCase):
             corosync.LinkNode(1, 'node1', '192.0.2.101'),
         ])
         mock_upsert_node.side_effect = ValueError()
-        lm = corosync.LinkManager(dict())
+        lm = corosync.CorosyncConfig(dict(), None).links
         with self.assertRaises(ValueError):
             lm.add_link({1: '192.0.2.201', 2: '192.0.2.202'}, dict())
         mock_upsert_node.assert_called_once()

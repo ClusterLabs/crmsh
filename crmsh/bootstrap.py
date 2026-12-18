@@ -617,7 +617,7 @@ def is_online():
     if not xmlutil.CrmMonXMLParser().is_node_online(cluster_node):
         shutil.copy(_global_variables.get_corosync_conf_orig(), corosync.conf())
         sync_path(corosync.conf(), cluster_node)
-        sh.cluster_shell().get_stdout_or_raise_error("corosync-cfgtool -R", cluster_node)
+        corosync.reload(cluster_node)
         ServiceManager(sh.ClusterShellAdaptorForLocalShell(sh.LocalShell())).stop_service("corosync")
         print()
         utils.fatal("Cannot see peer node \"{}\", please check the communication IP".format(cluster_node))
@@ -2026,7 +2026,7 @@ def join_cluster(seed_host, remote_user):
         except corosync.DuplicateAddressError as e:
             utils.fatal(f"IP {e.address} is already configured in {corosync.conf()}")
     sync_path(corosync.conf(), seed_host)
-    shell.get_stdout_or_raise_error('corosync-cfgtool -R', seed_host)
+    corosync.reload(seed_host)
 
     # Initialize the cluster before adjusting quorum. This is so
     # that we can query the cluster to find out how many nodes
@@ -2048,7 +2048,7 @@ def join_cluster(seed_host, remote_user):
     sync_files_to_disk()
 
     with logger_utils.status_long("Reloading cluster configuration"):
-        shell.get_stdout_or_raise_error("corosync-cfgtool -R")
+        corosync.reload()
 
     adjust_properties(cfg)
 
@@ -2174,7 +2174,7 @@ def remove_node_from_cluster(node, dead_node=False):
 
     logger.info("Propagating configuration changes across the remaining nodes")
     sync_path(corosync.conf())
-    sh.cluster_shell().get_stdout_or_raise_error("corosync-cfgtool -R")
+    corosync.reload()
 
     adjust_properties(cfg)
 
@@ -2433,7 +2433,7 @@ def do_remove_qdevice(qdevice_reload_policy: qdevice.QdevicePolicy) -> None:
         sync_path(corosync.conf())
     if qdevice_reload_policy == qdevice.QdevicePolicy.QDEVICE_RELOAD:
         logger.info("Reloading cluster configuration after removing QDevice")
-        sh.cluster_shell().get_stdout_or_raise_error("corosync-cfgtool -R")
+        corosync.reload()
     elif qdevice_reload_policy == qdevice.QdevicePolicy.QDEVICE_RESTART:
         restart_cluster()
 

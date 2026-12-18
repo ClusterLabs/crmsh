@@ -59,8 +59,11 @@ def check_tools():
                for p in ['corosync-cfgtool', 'corosync-quorumtool', 'corosync-cmapctl'])
 
 
-def cfgtool(*args):
-    return ShellUtils().get_stdout(['corosync-cfgtool'] + list(args), shell=False)
+def reload(remote: typing.Optional[str] = None) -> None:
+    """
+    Reload corosync configuration via corosync-cfgtool -R.
+    """
+    sh.cluster_shell().get_stdout_or_raise_error("corosync-cfgtool -R", remote)
 
 
 def query_status(status_type=None):
@@ -333,6 +336,11 @@ class UnexpectedLinksError(CorosyncConfigError):
         self.linknumbers = linknumbers
 
 
+@dataclasses.dataclass
+class MissingNodesError(CorosyncConfigError):
+    nodeids: list[int]
+
+
 def _canonical_addr(addr: str) -> typing.Union[ipaddress.IPv4Address, ipaddress.IPv6Address, str]:
     try:
         return network_utils.IP(addr).ip_address
@@ -340,40 +348,29 @@ def _canonical_addr(addr: str) -> typing.Union[ipaddress.IPv4Address, ipaddress.
         return addr
 
 
-def get_corosync_value(key, cmapctl_prefix="runtime.config"):
+def _get_runtime_config_value(key: str) -> typing.Optional[str]:
     """
-    Get corosync configuration value from corosync-cmapctl or corosync.conf
+    Get corosync configuration value from corosync-cmapctl or corosync.conf.
     """
     try:
-        cmapctl_prefix = f"{cmapctl_prefix.strip('.')}." if cmapctl_prefix else ""
-        out = sh.cluster_shell().get_stdout_or_raise_error(f"corosync-cmapctl {cmapctl_prefix}{key}")
-        res = re.search(r'{}\s+.*=\s+(.*)'.format(key), out)
+        out = sh.cluster_shell().get_stdout_or_raise_error(f"corosync-cmapctl runtime.config.{key}")
+        res = re.search(r'{}\s+.*=\s+(.*)'.format(re.escape(key)), out)
         return res.group(1) if res else None
     except ValueError:
         return ConfParser().get(key)
 
 
-def get_corosync_value_dict():
+def token_and_consensus_timeout() -> int:
     """
-    Get corosync value, then return these values as dict
+    Get corosync token plus consensus timeout in seconds.
     """
-    value_dict = {}
+    token_raw = _get_runtime_config_value("totem.token")
+    token = int(int(token_raw) / 1000) if token_raw else int(COROSYNC_TOKEN_DEFAULT / 1000)
 
-    token = get_corosync_value("totem.token")
-    value_dict["token"] = int(int(token)/1000) if token else int(COROSYNC_TOKEN_DEFAULT/1000)
+    consensus_raw = _get_runtime_config_value("totem.consensus")
+    consensus = int(int(consensus_raw) / 1000) if consensus_raw else int(token * 1.2)
 
-    consensus = get_corosync_value("totem.consensus")
-    value_dict["consensus"] = int(int(consensus)/1000) if consensus else int(value_dict["token"]*1.2)
-
-    return value_dict
-
-
-def token_and_consensus_timeout():
-    """
-    Get corosync token plus consensus timeout
-    """
-    _dict = get_corosync_value_dict()
-    return _dict["token"] + _dict["consensus"]
+    return token + consensus
 
 
 def get_all_paths():
@@ -512,42 +509,6 @@ class ConfParser(object):
             raise ValueError("Invalid path \"{}\"".format(path)) from None
         except IndexError:
             raise ValueError(f'Index {index} out of range at path "{path}"') from None
-
-    @classmethod
-    def get_value(cls, path: str, index: int = 0):
-        """
-        Class method to get value
-        Return None if not found
-        """
-        inst = cls()
-        return inst.get(path, index)
-
-    @classmethod
-    def get_values(cls, path: str):
-        """
-        Class method to get value list matched by path
-        Return [] if not matched
-        """
-        inst = cls()
-        return inst.get_all(path)
-
-    @classmethod
-    def set_value(cls, path, value, index=0, config_file=None):
-        """
-        Class method to set value for path
-        Then write back to config file
-        """
-        inst = cls(config_file=config_file)
-        inst.set(path, value, index)
-        inst.save()
-
-    @classmethod
-    def remove_key(cls, path, index=0):
-        """
-        """
-        inst = cls()
-        inst.remove(path, index)
-        inst.save()
 
     @classmethod
     def transform_dom_with_list_schema(cls, dom):
@@ -1031,54 +992,26 @@ class CorosyncConfig:
 
 
 class LinkManager:
-    class LinkManageException(CorosyncConfigError):
-        pass
-
-    @dataclasses.dataclass
-    class MissingNodesException(LinkManageException):
-        nodeids: list[int]
-
-    DuplicatedNodeAddressException = DuplicateAddressError
-
     LINK_OPTIONS_UPDATABLE = {
         field.name
         for field in dataclasses.fields(Link)
         if field.name not in {'linknumber', 'nodes'}
     }
 
-    def __init__(self, config: typing.Union[CorosyncConfig, dict]):
-        if isinstance(config, CorosyncConfig):
-            self._cfg = config
-            self._config = config.dom
-        else:
-            self._cfg = CorosyncConfig(config)
-            self._config = config
-
-    @staticmethod
-    def load_config_file(path=None):
-        return LinkManager(CorosyncConfig.load(path))
-
-    @staticmethod
-    def write_config_file(dom, path=None, file_mode=0o644):
-        CorosyncConfig(dom).save(path, file_mode)
-
-    def totem_transport(self):
-        return self._cfg.transport
+    def __init__(self, config: CorosyncConfig):
+        self._config = config
 
     def active_linknumbers(self) -> list[int]:
-        return self._cfg._active_linknumbers()
+        return self._config._active_linknumbers()
 
     def links(self) -> list[typing.Optional[Link]]:
         """Returns a list of links, indexed by linknumber.
         The length of returned list is always KNET_LINK_NUM_LIMIT.
         If a link with certain linknumber does not exist, the corresponding list item is None."""
-        assert self.totem_transport() == 'knet'
-        try:
-            nodelist = self._config['nodelist']['node']
-        except KeyError:
+        assert self._config.transport == 'knet'
+        nodelist = self._config._nodelist()
+        if not nodelist:
             return list()
-        assert isinstance(nodelist, list)
-        assert nodelist
         assert all('nodeid' in node for node in nodelist)
         ids = [int(node['nodeid']) for node in nodelist]
         names = self._get_node_names(nodelist)
@@ -1098,7 +1031,7 @@ class LinkManager:
             link.nodes = link_nodes
             links[i] = link
         try:
-            interfaces = self._config['totem']['interface']
+            interfaces = self._config.dom['totem']['interface']
         except KeyError:
             return links
         assert isinstance(interfaces, list)
@@ -1108,14 +1041,13 @@ class LinkManager:
             for i, link in enumerate(links)
         ]
 
-    def update_link(self, linknumber: int, options: dict[str, str|None]) -> dict:
+    def update_link(self, linknumber: int, options: dict[str, str|None]) -> None:
         """update link options
 
         Parameters:
             * linknumber: the link to update
             * options: specify the options to update. Not specified options will not be changed.
                        Specify None value will reset the option to its default value.
-        Returns: updated configuration dom. The internal state of LinkManager is also updated.
         """
         links = self.links()
         if linknumber >= KNET_LINK_NUM_LIMIT or links[linknumber] is None:
@@ -1129,9 +1061,10 @@ class LinkManager:
                     ', '.join(self.LINK_OPTIONS_UPDATABLE),
                 ))
         links[linknumber].load_options(options)
-        assert 'totem' in self._config
+        dom = self._config.dom
+        assert 'totem' in dom
         try:
-            interfaces = self._config['totem']['interface']
+            interfaces = dom['totem']['interface']
             assert isinstance(interfaces, list)
         except KeyError:
             interfaces = list()
@@ -1156,70 +1089,50 @@ class LinkManager:
         else:
             if interface_index == -1:
                 interfaces.append(interface)
-        if not interfaces and 'interface' in self._config['totem']:
-            del self._config['totem']['interface']
+        if not interfaces and 'interface' in dom['totem']:
+            del dom['totem']['interface']
         else:
-            self._config['totem']['interface'] = interfaces
-        return self._config
+            dom['totem']['interface'] = interfaces
 
-    def update_node_addr(self, linknumber: int, node_addresses: typing.Mapping[int, str]) -> dict:
+    def update_node_addr(self, linknumber: int, node_addresses: typing.Mapping[int, str]) -> None:
         """Update the network addresses of the specified nodes on the specified link.
 
         Parameters:
             * linknumber: the link to update
             * node_addresses: a mapping of nodeid->addr
-        Returns: updated configuration dom. The internal state of LinkManager is also updated.
         """
         links = self.links()
         if linknumber >= KNET_LINK_NUM_LIMIT or links[linknumber] is None:
             raise ValueError(f'Link {linknumber} does not exist.')
-        return self.__upsert_node_addr_impl(self._config, links, linknumber, node_addresses)
+        self.__upsert_node_addr_impl(self._config, links, linknumber, node_addresses)
 
     @staticmethod
     def __upsert_node_addr_impl(
-            config: dict, links: typing.Sequence[Link],
+            config: CorosyncConfig, links: typing.Sequence[Link],
             linknumber: int, node_addresses: typing.Mapping[int, str],
-    ) -> dict:
-        """Add a new link or updating the node addresses in an existing link.
-        Args:
-            config: [in/out] the configuration dom
-            links: [in] parsed link data
-            linknumber: [in] the linknunmber to add or update
-            node_addresses: [in] a mapping from nodeid to node address.
-
-        Returns:
-            a reference to in/out arg `config`
-        """
+    ) -> None:
+        """Add a new link or update the node addresses in an existing link."""
         existing_addr_node_map = {
-            network_utils.IP(node.addr).ip_address: node.nodeid
-            for link in links if link is not None
-                for node in link.nodes
-            if node.addr != ''
+            canon: nodeid
+            for canon, (nodeid, _) in config._canonical_ip_map().items()
         }
         for nodeid, addr in node_addresses.items():
             found = next((node for node in links[linknumber].nodes if node.nodeid == nodeid), None)
             if found is None:
                 raise ValueError(f'Unknown nodeid {nodeid}.')
-            canonical_addr = network_utils.IP(addr).ip_address
-            if (
-                    found.addr == ''    # adding a new addr
-                    or network_utils.IP(found.addr).ip_address != canonical_addr    # updating a addr and the new value is not the same as the old value
-            ):
-                # need to change uniqueness
+            canonical_addr = _canonical_addr(addr)
+            if found.addr == '' or _canonical_addr(found.addr) != canonical_addr:
                 existing = existing_addr_node_map.get(canonical_addr, None)
                 if existing is not None:
-                    raise LinkManager.DuplicatedNodeAddressException(addr, nodeid, existing)
+                    raise DuplicateAddressError(addr, nodeid, existing if existing is not None else -1)
             found.addr = addr
             existing_addr_node_map[canonical_addr] = found.nodeid
-        nodes = config['nodelist']['node']
-        assert isinstance(nodes, list)
-        for node in nodes:
+        for node in config._nodelist():
             updated_addr = node_addresses.get(int(node['nodeid']), None)
             if updated_addr is not None:
                 node[f'ring{linknumber}_addr'] = updated_addr
-        return config
 
-    def add_link(self, node_addresses: typing.Mapping[int, str], options: dict[str, str|None]) -> dict:
+    def add_link(self, node_addresses: typing.Mapping[int, str], options: dict[str, str|None]) -> None:
         links = self.links()
         next_linknumber = next((i for i, link in enumerate(links) if link is None), -1)
         if next_linknumber == -1:
@@ -1227,35 +1140,32 @@ class LinkManager:
         nodes = next(x for x in links if x is not None).nodes
         unspecified_nodes = [node.nodeid for node in nodes if node.nodeid not in node_addresses]
         if unspecified_nodes:
-            raise self.MissingNodesException(unspecified_nodes)
+            raise MissingNodesError(unspecified_nodes)
         links[next_linknumber] = Link(next_linknumber, [dataclasses.replace(node, addr='') for node in nodes])
         self.__upsert_node_addr_impl(self._config, links, next_linknumber, node_addresses)
-        return self.update_link(next_linknumber, options)
+        self.update_link(next_linknumber, options)
 
-    def remove_link(self, linknumber: int) -> dict:
+    def remove_link(self, linknumber: int) -> None:
         """Remove the specified link.
 
         Parameters:
-            * linknumber: the link to update
-        Returns: updated configuration dom. The internal state of LinkManager is also updated.
+            * linknumber: the link to remove
         """
         links = self.links()
         if linknumber >= KNET_LINK_NUM_LIMIT or links[linknumber] is None:
             raise ValueError(f'Link {linknumber} does not exist.')
         if sum(1 if link is not None else 0 for link in links) <= 1:
             raise ValueError('Cannot remove the last link.')
-        nodes = self._config['nodelist']['node']
-        assert isinstance(nodes, list)
-        for node in nodes:
+        for node in self._config._nodelist():
             del node[f'ring{linknumber}_addr']
-        assert 'totem' in self._config
-        if 'interface' not in self._config['totem']:
-            return self._config
-        interfaces = self._config['totem']['interface']
+        dom = self._config.dom
+        assert 'totem' in dom
+        if 'interface' not in dom['totem']:
+            return
+        interfaces = dom['totem']['interface']
         assert isinstance(interfaces, list)
         interfaces = [interface for interface in interfaces if int(interface['linknumber']) != linknumber]
-        self._config['totem']['interface'] = interfaces
-        return self._config
+        dom['totem']['interface'] = interfaces
 
     @staticmethod
     def _get_node_names(nodelist: list) -> list[str]:

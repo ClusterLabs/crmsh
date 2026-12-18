@@ -609,20 +609,20 @@ class TestValidateConfigFile(unittest.TestCase):
 
 class TestCheckDeprecatedTransport(unittest.TestCase):
     def test_check_deprecated_transport_knet(self):
-        mock_lm = mock.MagicMock()
-        mock_lm.totem_transport.return_value = "knet"
+        mock_config = mock.MagicMock()
+        mock_config.transport = "knet"
 
-        result = corosync_healthcheck.check_deprecated_transport("node1", mock_lm)
+        result = corosync_healthcheck.check_deprecated_transport("node1", mock_config)
         self.assertEqual(result.check_name, "Check Deprecated Corosync Transport")
         self.assertEqual(result.returncode, 0)
         self.assertIsNone(result.result_description)
         self.assertIsNone(result.recommended_action)
 
     def test_check_deprecated_transport_non_knet(self):
-        mock_lm = mock.MagicMock()
-        mock_lm.totem_transport.return_value = "udp"
+        mock_config = mock.MagicMock()
+        mock_config.transport = "udp"
 
-        result = corosync_healthcheck.check_deprecated_transport("node1", mock_lm)
+        result = corosync_healthcheck.check_deprecated_transport("node1", mock_config)
         self.assertEqual(result.check_name, "Check Deprecated Corosync Transport")
         self.assertEqual(result.returncode, 2)
         self.assertIn('Corosync transport "udp" is deprecated. Please use knet.', result.result_description)
@@ -631,18 +631,18 @@ class TestCheckDeprecatedTransport(unittest.TestCase):
 
 class TestCheckKnetLinkNetworkInterface(unittest.TestCase):
     def test_check_knet_link_network_interface_non_knet(self):
-        mock_lm = mock.MagicMock()
-        mock_lm.totem_transport.return_value = "udpu"
+        mock_config = mock.MagicMock()
+        mock_config.transport = "udpu"
 
-        result = corosync_healthcheck.check_knet_link_network_interface("node1", mock_lm)
+        result = corosync_healthcheck.check_knet_link_network_interface("node1", mock_config)
         self.assertEqual(result.check_name, "Check Knet Link Network Interface")
         self.assertEqual(result.returncode, 0)
         self.assertTrue(result.is_skipped)
         self.assertIn("Corosync transport is 'udpu'", result.result_description)
 
     def test_check_knet_link_network_interface_one_link(self):
-        mock_lm = mock.MagicMock()
-        mock_lm.totem_transport.return_value = "knet"
+        mock_config = mock.MagicMock()
+        mock_config.transport = "knet"
 
         mock_link = mock.MagicMock()
         mock_link.linknumber = 0
@@ -651,16 +651,16 @@ class TestCheckKnetLinkNetworkInterface(unittest.TestCase):
         mock_node.addr = "192.168.0.3"
         mock_link.nodes = [mock_node]
 
-        mock_lm.links.return_value = [mock_link]
+        mock_config.links.links.return_value = [mock_link]
 
-        result = corosync_healthcheck.check_knet_link_network_interface("node1", mock_lm)
+        result = corosync_healthcheck.check_knet_link_network_interface("node1", mock_config)
         self.assertEqual(result.returncode, 0)
         self.assertIsNone(result.result_description)
 
     @mock.patch("crmsh.sh.LocalShell.get_stdout_or_raise_error")
     def test_check_knet_link_network_interface_success(self, mock_get_stdout):
-        mock_lm = mock.MagicMock()
-        mock_lm.totem_transport.return_value = "knet"
+        mock_config = mock.MagicMock()
+        mock_config.transport = "knet"
 
         mock_link1 = mock.MagicMock()
         mock_link1.linknumber = 0
@@ -676,7 +676,7 @@ class TestCheckKnetLinkNetworkInterface(unittest.TestCase):
         mock_node2.addr = "192.168.1.3"
         mock_link2.nodes = [mock_node2]
 
-        mock_lm.links.return_value = [mock_link1, mock_link2]
+        mock_config.links.links.return_value = [mock_link1, mock_link2]
 
         mock_get_stdout.return_value = """[
             {
@@ -701,14 +701,14 @@ class TestCheckKnetLinkNetworkInterface(unittest.TestCase):
             }
         ]"""
 
-        result = corosync_healthcheck.check_knet_link_network_interface("node1", mock_lm)
+        result = corosync_healthcheck.check_knet_link_network_interface("node1", mock_config)
         self.assertEqual(result.returncode, 0)
         self.assertIsNone(result.result_description)
 
     @mock.patch("crmsh.sh.LocalShell.get_stdout_or_raise_error")
     def test_check_knet_link_network_interface_conflict(self, mock_get_stdout):
-        mock_lm = mock.MagicMock()
-        mock_lm.totem_transport.return_value = "knet"
+        mock_config = mock.MagicMock()
+        mock_config.transport = "knet"
 
         mock_link1 = mock.MagicMock()
         mock_link1.linknumber = 0
@@ -724,7 +724,7 @@ class TestCheckKnetLinkNetworkInterface(unittest.TestCase):
         mock_node2.addr = "192.168.0.4"
         mock_link2.nodes = [mock_node2]
 
-        mock_lm.links.return_value = [mock_link1, mock_link2]
+        mock_config.links.links.return_value = [mock_link1, mock_link2]
 
         mock_get_stdout.return_value = """[
             {
@@ -743,7 +743,7 @@ class TestCheckKnetLinkNetworkInterface(unittest.TestCase):
             }
         ]"""
 
-        result = corosync_healthcheck.check_knet_link_network_interface("node1", mock_lm)
+        result = corosync_healthcheck.check_knet_link_network_interface("node1", mock_config)
         self.assertEqual(result.returncode, 1)
         self.assertIn("Multiple knet links are configured on the same network interface:", result.result_description)
         self.assertIn("eth0", result.result_description)
@@ -751,8 +751,8 @@ class TestCheckKnetLinkNetworkInterface(unittest.TestCase):
 
     @mock.patch("crmsh.sh.LocalShell.get_stdout_or_raise_error")
     def test_check_knet_link_network_interface_conflict_different_subnets(self, mock_get_stdout):
-        mock_lm = mock.MagicMock()
-        mock_lm.totem_transport.return_value = "knet"
+        mock_config = mock.MagicMock()
+        mock_config.transport = "knet"
 
         mock_link1 = mock.MagicMock()
         mock_link1.linknumber = 0
@@ -768,7 +768,7 @@ class TestCheckKnetLinkNetworkInterface(unittest.TestCase):
         mock_node2.addr = "192.168.10.3"
         mock_link2.nodes = [mock_node2]
 
-        mock_lm.links.return_value = [mock_link1, mock_link2]
+        mock_config.links.links.return_value = [mock_link1, mock_link2]
 
         mock_get_stdout.return_value = """[
             {
@@ -787,7 +787,7 @@ class TestCheckKnetLinkNetworkInterface(unittest.TestCase):
             }
         ]"""
 
-        result = corosync_healthcheck.check_knet_link_network_interface("node1", mock_lm)
+        result = corosync_healthcheck.check_knet_link_network_interface("node1", mock_config)
         self.assertEqual(result.returncode, 1)
         self.assertIn("Multiple knet links are configured on the same network interface:", result.result_description)
         self.assertIn("eth0", result.result_description)
@@ -795,8 +795,8 @@ class TestCheckKnetLinkNetworkInterface(unittest.TestCase):
 
     @mock.patch("crmsh.sh.LocalShell.get_stdout_or_raise_error")
     def test_check_knet_link_network_interface_conflict_mixed_interfaces(self, mock_get_stdout):
-        mock_lm = mock.MagicMock()
-        mock_lm.totem_transport.return_value = "knet"
+        mock_config = mock.MagicMock()
+        mock_config.transport = "knet"
 
         mock_link1 = mock.MagicMock()
         mock_link1.linknumber = 0
@@ -819,7 +819,7 @@ class TestCheckKnetLinkNetworkInterface(unittest.TestCase):
         mock_node3.addr = "192.168.20.3"
         mock_link3.nodes = [mock_node3]
 
-        mock_lm.links.return_value = [mock_link1, mock_link2, mock_link3]
+        mock_config.links.links.return_value = [mock_link1, mock_link2, mock_link3]
 
         mock_get_stdout.return_value = """[
             {
@@ -848,7 +848,7 @@ class TestCheckKnetLinkNetworkInterface(unittest.TestCase):
             }
         ]"""
 
-        result = corosync_healthcheck.check_knet_link_network_interface("node1", mock_lm)
+        result = corosync_healthcheck.check_knet_link_network_interface("node1", mock_config)
         self.assertEqual(result.returncode, 1)
         self.assertIn("Multiple knet links are configured on the same network interface:", result.result_description)
         self.assertIn("eth0", result.result_description)
@@ -857,8 +857,8 @@ class TestCheckKnetLinkNetworkInterface(unittest.TestCase):
 
     @mock.patch("crmsh.sh.LocalShell.get_stdout_or_raise_error")
     def test_check_knet_link_network_interface_shell_error(self, mock_get_stdout):
-        mock_lm = mock.MagicMock()
-        mock_lm.totem_transport.return_value = "knet"
+        mock_config = mock.MagicMock()
+        mock_config.transport = "knet"
 
         mock_link1 = mock.MagicMock()
         mock_link1.linknumber = 0
@@ -874,11 +874,11 @@ class TestCheckKnetLinkNetworkInterface(unittest.TestCase):
         mock_node2.addr = "192.168.1.3"
         mock_link2.nodes = [mock_node2]
 
-        mock_lm.links.return_value = [mock_link1, mock_link2]
+        mock_config.links.links.return_value = [mock_link1, mock_link2]
 
         mock_get_stdout.side_effect = ValueError("ip command not found")
 
-        result = corosync_healthcheck.check_knet_link_network_interface("node1", mock_lm)
+        result = corosync_healthcheck.check_knet_link_network_interface("node1", mock_config)
         self.assertEqual(result.returncode, 1)
         self.assertIn("Failed to load local network interfaces", result.result_description)
 
@@ -886,8 +886,8 @@ class TestCheckKnetLinkNetworkInterface(unittest.TestCase):
     def test_check_knet_link_network_interface_other_node_ip(self, mock_get_stdout):
         # Even if the link configuration doesn't specify node1's IP or node1 is missing from node.addr,
         # we check the subnet using any node's IP configured on the link.
-        mock_lm = mock.MagicMock()
-        mock_lm.totem_transport.return_value = "knet"
+        mock_config = mock.MagicMock()
+        mock_config.transport = "knet"
 
         mock_link1 = mock.MagicMock()
         mock_link1.linknumber = 0
@@ -903,7 +903,7 @@ class TestCheckKnetLinkNetworkInterface(unittest.TestCase):
         mock_node_other2.addr = "192.168.1.4"
         mock_link2.nodes = [mock_node_other2]
 
-        mock_lm.links.return_value = [mock_link1, mock_link2]
+        mock_config.links.links.return_value = [mock_link1, mock_link2]
 
         mock_get_stdout.return_value = """[
             {
@@ -928,7 +928,7 @@ class TestCheckKnetLinkNetworkInterface(unittest.TestCase):
             }
         ]"""
 
-        result = corosync_healthcheck.check_knet_link_network_interface("node1", mock_lm)
+        result = corosync_healthcheck.check_knet_link_network_interface("node1", mock_config)
         self.assertEqual(result.returncode, 0)
         self.assertIsNone(result.result_description)
 
@@ -1330,7 +1330,6 @@ class TestCheckHealth(unittest.TestCase):
                 }
             }
         }, None)
-        mock_lm = mock_config.links
         mock_load_config.return_value = mock_config
 
         res_validate = corosync_healthcheck.CheckResult("Validate Corosync Configuration File", False, ["node1"], 0, None, None)
@@ -1373,8 +1372,8 @@ class TestCheckHealth(unittest.TestCase):
         mock_validate.assert_called_once_with("node1")
         mock_load_config.assert_called_once()
         mock_consistency.assert_called_once_with(["node1", "node2"])
-        mock_transport.assert_called_once_with("node1", mock_lm)
-        mock_knet_interface.assert_called_once_with("node1", mock_lm)
+        mock_transport.assert_called_once_with("node1", mock_config)
+        mock_knet_interface.assert_called_once_with("node1", mock_config)
         mock_qdevice_interface.assert_called_once_with("node1", mock_config)
         mock_quorum.assert_called_once_with("node1")
         mock_qdevice_status.assert_called_once_with("node1", mock_config)

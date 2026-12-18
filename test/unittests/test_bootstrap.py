@@ -1619,7 +1619,7 @@ done
         mock_status_long.assert_called_once_with("Removing QDevice configuration from cluster")
         mock_remove_config.assert_called_once_with()
         mock_remove_db.assert_called_once_with()
-        mock_cluster_shell_inst.get_stdout_or_raise_error.assert_called_once_with("corosync-cfgtool -R")
+        mock_cluster_shell_inst.get_stdout_or_raise_error.assert_called_once_with("corosync-cfgtool -R", None)
 
     @mock.patch('crmsh.sh.ShellUtils.get_stdout_stderr')
     @mock.patch('crmsh.log.LoggerUtils.log_only_to_file')
@@ -2280,7 +2280,7 @@ class TestValidation(unittest.TestCase):
             ])
         mock_stop.assert_called_once_with(remote_addr="node1")
         mock_cal_delnode.assert_called_once_with("node1")
-        mock_cluster_shell_inst.get_stdout_or_raise_error.assert_called_once_with("corosync-cfgtool -R")
+        mock_cluster_shell_inst.get_stdout_or_raise_error.assert_called_once_with("corosync-cfgtool -R", None)
         mock_error.assert_not_called()
         mock_cfg.nodes.remove.assert_called_once_with(name="node1")
         mock_cfg.save.assert_called_once_with()
@@ -2538,6 +2538,7 @@ class TestJoinCluster(unittest.TestCase):
                 mock.patch('crmsh.bootstrap.invoke'), \
                 mock.patch('crmsh.utils.this_node', return_value='node2'), \
                 mock.patch('crmsh.bootstrap.sync_path'), \
+                mock.patch('crmsh.corosync.reload'), \
                 mock.patch('crmsh.bootstrap.init_cluster_local'), \
                 mock.patch('crmsh.utils.get_property', return_value=None), \
                 mock.patch('crmsh.bootstrap.sync_files_to_disk'), \

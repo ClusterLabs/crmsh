@@ -364,12 +364,12 @@ def _parse_links_status(output: str) -> dict[int, dict[int, str]]:
     return links
 
 
-def check_deprecated_transport(local_node: str, lm: corosync.LinkManager) -> CheckResult:
+def check_deprecated_transport(local_node: str, config: corosync.CorosyncConfig) -> CheckResult:
     """
     Check if corosync transport is knet. Give a warning if non-knet transport is used.
     """
     CHECK_NAME = "Check Deprecated Corosync Transport"
-    transport = lm.totem_transport()
+    transport = config.transport
 
     if transport != 'knet':
         return CheckResult(
@@ -391,23 +391,23 @@ def check_deprecated_transport(local_node: str, lm: corosync.LinkManager) -> Che
     )
 
 
-def check_knet_link_network_interface(local_node: str, lm: corosync.LinkManager) -> CheckResult:
+def check_knet_link_network_interface(local_node: str, config: corosync.CorosyncConfig) -> CheckResult:
     """
     Check if multiple knet links are configured on different network interfaces.
     """
     CHECK_NAME = "Check Knet Link Network Interface"
-    if lm.totem_transport() != 'knet':
+    if config.transport != 'knet':
         return CheckResult(
             CHECK_NAME,
             True,
             [local_node],
             0,
-            f"Corosync transport is '{lm.totem_transport()}'; KNet link check is not applicable.",
+            f"Corosync transport is '{config.transport}'; KNet link check is not applicable.",
             None,
         )
 
     link_addrs: dict[int, str] = {}  # Maps link number to any configured node address on that link
-    for link in lm.links():
+    for link in config.links.links():
         if link is None:
             continue
         for node in link.nodes:
@@ -769,15 +769,13 @@ def check_health(
         )
         return
 
-    lm = corosync_config.links
-
     if not local_only:
         if nodes is None:
             nodes = utils.list_cluster_nodes() or [local_node]
         yield validate_config_file_consistency(nodes)
 
-    yield check_deprecated_transport(local_node, lm)
-    yield check_knet_link_network_interface(local_node, lm)
+    yield check_deprecated_transport(local_node, corosync_config)
+    yield check_knet_link_network_interface(local_node, corosync_config)
     yield check_qdevice_network_interface(local_node, corosync_config)
     yield check_quorum_status(local_node)
     yield check_qdevice_status(local_node, corosync_config)
