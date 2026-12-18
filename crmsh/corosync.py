@@ -5,6 +5,7 @@ Functions that abstract creating and editing the corosync.conf
 configuration file, and also the corosync-* utilities.
 '''
 import dataclasses
+import ipaddress
 import logging
 import os
 import re
@@ -18,7 +19,6 @@ import lxml.etree
 from . import utils, network_utils, sh, cibquery
 from . import tmpfiles
 from . import parallax
-from . import log
 from . import corosync_config_format
 from .sh import ShellUtils
 
@@ -50,48 +50,6 @@ logging {
 KNET_LINK_NUM_LIMIT = 8
 
 
-def is_using_ipv6() -> bool:
-    res = get_value("totem.ip_version")
-    return res and res == "ipv6"
-
-
-def get_link_number() -> int:
-    link_num = 1
-    for key, value in ConfParser.get_value("nodelist.node").items():
-        if re.search("ring[1-7]_addr", key) and value:
-            link_num += 1
-    return link_num
-
-
-def is_qdevice_configured() -> bool:
-    return get_value("quorum.device.model") == "net"
-
-
-def is_qdevice_configured_from_config(config: dict) -> bool:
-    """
-    Check if QDevice is configured from a corosync config dict.
-    """
-    quorum_config = config.get("quorum")
-    if isinstance(quorum_config, dict):
-        device_config = quorum_config.get("device")
-        return isinstance(device_config, dict) and device_config.get("model") == "net"
-    return False
-
-
-def configure_two_node(removing: bool = False, qdevice_adding: bool = False) -> None:
-    """
-    Enable or disable two_node in corosync.conf
-    """
-    quorum_votes_dict = utils.get_quorum_votes_dict()
-    expected_votes = int(quorum_votes_dict["Expected"])
-    if removing:
-        expected_votes -= 1
-    if qdevice_adding and expected_votes > 1:
-        expected_votes += 1
-    need_two_node = expected_votes == 2 and not is_qdevice_configured()
-    set_value("quorum.two_node", 1 if need_two_node else 0)
-
-
 def conf():
     return os.environ.get('COROSYNC_MAIN_CONFIG_FILE', '/etc/corosync/corosync.conf')
 
@@ -101,8 +59,11 @@ def check_tools():
                for p in ['corosync-cfgtool', 'corosync-quorumtool', 'corosync-cmapctl'])
 
 
-def cfgtool(*args):
-    return ShellUtils().get_stdout(['corosync-cfgtool'] + list(args), shell=False)
+def reload(remote: typing.Optional[str] = None) -> None:
+    """
+    Reload corosync configuration via corosync-cfgtool -R.
+    """
+    sh.cluster_shell().get_stdout_or_raise_error("corosync-cfgtool -R", remote)
 
 
 def query_status(status_type=None):
@@ -167,7 +128,7 @@ def query_qdevice_status():
     """
     Query qdevice status
     """
-    if not is_qdevice_configured():
+    if not CorosyncConfig.load().is_qdevice_configured():
         raise ValueError("QDevice/QNetd not configured!")
     cmd = "corosync-qdevice-tool -sv"
     out = sh.cluster_shell().get_stdout_or_raise_error(cmd)
@@ -178,12 +139,13 @@ def query_qnetd_status():
     """
     Query qnetd status
     """
-    if not is_qdevice_configured():
+    cfg = CorosyncConfig.load()
+    if not cfg.is_qdevice_configured():
         raise ValueError("QDevice/QNetd not configured!")
-    cluster_name = get_value('totem.cluster_name')
+    cluster_name = cfg.cluster_name
     if not cluster_name:
         raise ValueError("cluster_name not configured!")
-    qnetd_addr = get_value('quorum.device.net.host')
+    qnetd_addr = cfg.qdevice_host
     if not qnetd_addr:
         raise ValueError("host for qnetd not configured!")
 
@@ -200,6 +162,88 @@ def query_cpg_status():
     """
     cmd = "corosync-cpgtool -e"
     return sh.cluster_shell().get_stdout_or_raise_error(cmd)
+
+
+@dataclasses.dataclass
+class QuorumInfo:
+    expected_votes: int
+    total_votes: int
+    quorum: int
+    quorate: bool
+
+
+def parse_quorum_status(output: str) -> QuorumInfo:
+    """
+    Parses the output of 'corosync-quorumtool -s' to extract
+    expected_votes, total_votes, quorum, and quorate status from Flags.
+    """
+    expected_votes = None
+    total_votes = None
+    quorum = None
+    quorate = None
+    for line in output.splitlines():
+        line = line.strip()
+        if ':' not in line:
+            continue
+        key, val = line.split(':', 1)
+        key = key.strip()
+        val = val.strip()
+        parts = val.split()
+        if not parts and key != 'Flags':
+            continue
+        if key == 'Expected votes':
+            expected_votes = int(parts[0])
+        elif key == 'Total votes':
+            total_votes = int(parts[0])
+        elif key == 'Quorum':
+            quorum = int(parts[0])
+        elif key == 'Flags':
+            quorate = 'Quorate' in parts
+    if expected_votes is None:
+        raise ValueError("Missing 'Expected votes' in quorum status output")
+    if total_votes is None:
+        raise ValueError("Missing 'Total votes' in quorum status output")
+    if quorum is None:
+        raise ValueError("Missing 'Quorum' in quorum status output")
+    if quorate is None:
+        raise ValueError("Missing 'Flags' in quorum status output")
+    return QuorumInfo(
+        expected_votes=expected_votes,
+        total_votes=total_votes,
+        quorum=quorum,
+        quorate=quorate,
+    )
+
+
+def query_quorum_info(remote: typing.Optional[str] = None) -> QuorumInfo:
+    """
+    Query quorum info via corosync-quorumtool -s.
+    """
+    out = sh.cluster_shell().get_stdout_or_raise_error(
+        "corosync-quorumtool -s",
+        remote,
+        success_exit_status={0, 2},
+    )
+    return parse_quorum_status(out)
+
+
+def query_runtime_members() -> dict[int, list[str]]:
+    """
+    Query runtime member IPs from corosync-cmapctl -b runtime.members.
+    Returns mapping of nodeid -> list of IP strings (supports IPv4 and IPv6).
+    """
+    nodeid_ip_dict: dict[int, list[str]] = {}
+    rc, out = ShellUtils().get_stdout("corosync-cmapctl -b runtime.members")
+    if rc != 0 or not out:
+        return nodeid_ip_dict
+
+    for line in out.splitlines():
+        match = re.search(r'members\.(\d+)\.ip\b', line)
+        if match:
+            node_id = int(match.group(1))
+            iplist = re.findall(r'ip\(([^)]+)\)', line)
+            nodeid_ip_dict[node_id] = iplist
+    return nodeid_ip_dict
 
 
 STATUS_FUNC_DICT = {
@@ -264,235 +308,92 @@ def diff_configuration(nodes, checksum=False):
         utils.remote_diff(local_path, nodes)
 
 
-def get_free_nodeid():
-    ids = get_values('nodelist.node.nodeid')
-    if not ids:
-        return 1
-    ids = [int(i) for i in ids]
-    max_id = max(ids) + 1
-    for i in range(1, max_id):
-        if i not in ids:
-            return i
-    return max_id
-
-
-def get_value(path, index: int = 0):
-    return ConfParser.get_value(path, index)
-
-
-def get_values(path):
-    return ConfParser.get_values(path)
-
-
-def _get_local_node_ring_addresses() -> list[str]:
-    """
-    Get configured ring[0-7]_addr entries for local node from corosync.conf.
-    Matches node by utils.this_node() or local IP in ring address.
-    """
-    try:
-        nodes = ConfParser.get_values("nodelist.node")
-    except Exception:
-        return []
-
-    if not nodes:
-        return []
-
-    this_node = utils.this_node()
-    target_node = None
-
-    # Try matching by node name
-    for node in nodes:
-        if isinstance(node, dict) and node.get("name") == this_node:
-            target_node = node
-            break
-
-    # Fallback: match by local IP in any ring[0-7]_addr
-    if not target_node:
-        for node in nodes:
-            if not isinstance(node, dict):
-                continue
-            for key, val in node.items():
-                if re.match(r'^ring[0-7]_addr$', key) and val:
-                    try:
-                        if network_utils.InterfacesInfo.ip_in_local(val):
-                            target_node = node
-                            break
-                    except Exception:
-                        pass
-            if target_node:
-                break
-
-    if not target_node or not isinstance(target_node, dict):
-        return []
-
-    ring_addrs = []
-    for i in range(8):
-        key = f"ring{i}_addr"
-        if key in target_node and target_node[key]:
-            ring_addrs.append(target_node[key])
-
-    return ring_addrs
-
-
-def get_corosync_interfaces() -> list[str]:
-    """
-    Get unique NIC names configured for Corosync on this node.
-    """
-    ring_addrs = _get_local_node_ring_addresses()
-    if not ring_addrs:
-        return []
-
-    corosync_nics = []
-    for addr in ring_addrs:
-        nic = None
-        try:
-            nic = network_utils.get_nic_by_subnet_of_addr(addr)
-        except Exception:
-            pass
-        if nic and nic not in corosync_nics:
-            corosync_nics.append(nic)
-
-    return corosync_nics
-
-
-def set_value(path, value, index: int = 0):
-    ConfParser.set_value(path, value, index)
-
-
-class IPAlreadyConfiguredError(Exception):
+class CorosyncConfigError(Exception):
     pass
 
 
-def find_configured_ip(ip_list):
-    """
-    find if the same IP already configured
-    If so, raise IPAlreadyConfiguredError
-    """
-    data = utils.read_from_file(conf())
-    corosync_iplist = re.findall('ring[0-7]_addr:\\s*(.*?)\n', data)
-
-    # all_possible_ip is a ip set to check whether one of them already configured
-    all_possible_ip = set(ip_list)
-    # get local ip list
-    is_ipv6 = network_utils.IP.is_ipv6(ip_list[0])
-    local_ip_list = network_utils.InterfacesInfo.get_local_ip_list(is_ipv6)
-    # extend all_possible_ip if ip_list contain local ip
-    # to avoid this scenarios in join node:
-    #   eth0's ip already configured in corosync.conf
-    #   eth1's ip also want to add in nodelist
-    # if this scenarios happened, raise IPAlreadyConfiguredError
-    if bool(set(ip_list) & set(local_ip_list)):
-        all_possible_ip |= set(local_ip_list)
-    configured_ip = list(all_possible_ip & set(corosync_iplist))
-    if configured_ip:
-        raise IPAlreadyConfiguredError("IP {} was already configured".format(','.join(configured_ip)))
+class DuplicateAddressError(CorosyncConfigError):
+    def __init__(self, address: str, node1: int, node2: int):
+        super().__init__(f"IP {address} is already configured (node {node1} and node {node2})")
+        self.address = address
+        self.node1 = node1
+        self.node2 = node2
 
 
-def add_node_config(ip_list: typing.List[str]) -> None:
-    """
-    Add nodelist in corosync.conf
-    """
-    find_configured_ip(ip_list)
-    inst = ConfParser()
-    node_index = len(inst.get_all("nodelist.node"))
-    for i, addr in enumerate(ip_list):
-        inst.set("nodelist.node.ring{}_addr".format(i), addr, node_index)
-    inst.set("nodelist.node.name", utils.this_node(), node_index)
-    inst.set("nodelist.node.nodeid", get_free_nodeid(), node_index)
-    inst.save()
+class DuplicateNodeError(CorosyncConfigError):
+    pass
 
 
-def del_node_by_name(name: str) -> bool:
-    '''
-    Remove node from corosync by node name
-    '''
+class MissingLinksError(CorosyncConfigError):
+    def __init__(self, linknumbers: list[int]):
+        super().__init__(f"Missing addresses for links: {', '.join(str(x) for x in linknumbers)}")
+        self.linknumbers = linknumbers
+
+
+class UnexpectedLinksError(CorosyncConfigError):
+    def __init__(self, linknumbers: list[int]):
+        super().__init__(f"Unexpected links not configured in cluster: {', '.join(str(x) for x in linknumbers)}")
+        self.linknumbers = linknumbers
+
+
+@dataclasses.dataclass
+class MissingNodesError(CorosyncConfigError):
+    nodeids: list[int]
+
+
+def _canonical_addr(addr: str) -> typing.Union[ipaddress.IPv4Address, ipaddress.IPv6Address, str]:
     try:
-        inst = ConfParser()
-        name_list = inst.get_all("nodelist.node.name")
-        index = name_list.index(name)
-        inst.remove("nodelist.node", index)
-        inst.save()
-        return True
-    except (ValueError, KeyError, IndexError):
-        return False
+        return network_utils.IP(addr).ip_address
+    except ValueError:
+        return addr
 
 
-def del_node_by_nodeid(nodeid: int | str) -> bool:
-    '''
-    Remove node from corosync by nodeid
-    '''
-    try:
-        inst = ConfParser()
-        nodeid_list = inst.get_all("nodelist.node.nodeid")
-        index = nodeid_list.index(str(nodeid))
-        inst.remove("nodelist.node", index)
-        inst.save()
-        return True
-    except (ValueError, KeyError, IndexError):
-        return False
+COROSYNC_KNOWN_SEC_NAMES_WITH_LIST = {("totem", "interface"), ("nodelist", "node")}
 
 
-def del_node(addrs: list[str]) -> bool:
-    '''
-    Remove node from corosync
-    '''
-    try:
-        inst = ConfParser()
-        addr_list = inst.get_all("nodelist.node.ring0_addr")
-        index = -1
-        for addr in addrs:
-            if addr in addr_list:
-                index = addr_list.index(addr)
-                break
-        if index == -1:
-            return False
-        inst.remove("nodelist.node", index)
-        inst.save()
-        return True
-    except (ValueError, KeyError, IndexError):
-        return False
+def transform_dom_with_list_schema(dom: dict) -> None:
+    """Ensure every multi-value section is populated as a list if existing."""
+    query = corosync_config_format.DomQuery(dom)
+    for item in COROSYNC_KNOWN_SEC_NAMES_WITH_LIST:
+        try:
+            parent = query.get(item[:-1])
+            node = parent[item[-1]]
+            if not isinstance(node, list):
+                parent[item[-1]] = [node]
+        except KeyError:
+            pass
 
 
-
-def get_corosync_value(key, cmapctl_prefix="runtime.config"):
+def _get_runtime_config_value(key: str) -> typing.Optional[str]:
     """
-    Get corosync configuration value from corosync-cmapctl or corosync.conf
+    Get corosync configuration value from corosync-cmapctl or corosync.conf.
     """
     try:
-        cmapctl_prefix = f"{cmapctl_prefix.strip('.')}." if cmapctl_prefix else ""
-        out = sh.cluster_shell().get_stdout_or_raise_error(f"corosync-cmapctl {cmapctl_prefix}{key}")
-        res = re.search(r'{}\s+.*=\s+(.*)'.format(key), out)
+        out = sh.cluster_shell().get_stdout_or_raise_error(f"corosync-cmapctl runtime.config.{key}")
+        res = re.search(r'{}\s+.*=\s+(.*)'.format(re.escape(key)), out)
         return res.group(1) if res else None
     except ValueError:
-        out = get_value(key)
-        return out
+        try:
+            return corosync_config_format.DomQuery(CorosyncConfig.load().dom).get(key)
+        except (KeyError, IndexError):
+            return None
 
 
-def get_corosync_value_dict():
+def token_and_consensus_timeout() -> int:
     """
-    Get corosync value, then return these values as dict
+    Get corosync token plus consensus timeout in seconds.
     """
-    value_dict = {}
+    token_raw = _get_runtime_config_value("totem.token")
+    token = int(int(token_raw) / 1000) if token_raw else int(COROSYNC_TOKEN_DEFAULT / 1000)
 
-    token = get_corosync_value("totem.token")
-    value_dict["token"] = int(int(token)/1000) if token else int(COROSYNC_TOKEN_DEFAULT/1000)
+    consensus_raw = _get_runtime_config_value("totem.consensus")
+    consensus = int(int(consensus_raw) / 1000) if consensus_raw else int(token * 1.2)
 
-    consensus = get_corosync_value("totem.consensus")
-    value_dict["consensus"] = int(int(consensus)/1000) if consensus else int(value_dict["token"]*1.2)
-
-    return value_dict
-
-
-def token_and_consensus_timeout():
-    """
-    Get corosync token plus consensus timeout
-    """
-    _dict = get_corosync_value_dict()
-    return _dict["token"] + _dict["consensus"]
+    return token + consensus
 
 
 def get_all_paths():
-    return ConfParser().dom_query().enumerate_all_paths()
+    return corosync_config_format.DomQuery(CorosyncConfig.load().dom).enumerate_all_paths()
 
 
 def is_valid_corosync_conf(config_file=None) -> bool:
@@ -500,191 +401,13 @@ def is_valid_corosync_conf(config_file=None) -> bool:
     Check if corosync.conf is valid
     """
     try:
-        ConfParser(config_file=config_file)
+        CorosyncConfig.load(config_file)
         corosync_verify_cmd = f"corosync -c {config_file} -t" if config_file else "corosync -t"
         sh.cluster_shell().get_stdout_or_raise_error(corosync_verify_cmd)
     except ValueError as e:
         logger.error("Invalid %s: %s", config_file or conf(), e)
         return False
     return True
-
-
-class ConfParser(object):
-    """
-    Class to parse config file which format like corosync.conf
-    """
-    COROSYNC_KNOWN_SEC_NAMES_WITH_LIST = {("totem", "interface"), ("nodelist", "node")}
-
-    def __init__(self, config_file=None, config_data=None):
-        self._config_file = config_file
-        if config_data is not None:
-            self._dom = corosync_config_format.DomParser(StringIO(config_data)).dom()
-        else:
-            if config_file:
-                self._config_file = config_file
-            else:
-                self._config_file = conf()
-            try:
-                with open(self._config_file, 'r', encoding='utf-8') as f:
-                    self._dom = corosync_config_format.DomParser(f).dom()
-            except (OSError, corosync_config_format.ParserException) as e:
-                raise ValueError(str(e)) from None
-
-        self._dom_query = corosync_config_format.DomQuery(self._dom)
-
-    def dom_query(self):
-        return self._dom_query
-
-    def save(self, config_file=None, file_mode=0o644):
-        """save the config to config file"""
-        if not config_file:
-            config_file = self._config_file
-        with utils.open_atomic(config_file, 'w', fsync=True, encoding='utf-8') as f:
-            corosync_config_format.DomSerializer(self._dom, f)
-            os.fchmod(f.fileno(), file_mode)
-
-    def get(self, path, index=0):
-        """
-        Gets the value for the path
-
-        path: config path
-        index: known index in section
-        """
-        try:
-            return self._dom_query.get(path, index)
-        except (KeyError, IndexError):
-            return None
-
-    def get_all(self, path):
-        """
-        Returns all values matching path
-        """
-        try:
-            return self._dom_query.get_all(path)
-        except KeyError:
-            return list()
-
-    def remove(self, path, index=0):
-        try:
-            self._dom_query.remove(path, index)
-        except (KeyError, IndexError):
-            raise ValueError("Cannot find value on path \"{}:{}\"".format(path, index)) from None
-
-    def _raw_set(self, path, value, index):
-        path = path.split('.')
-        node = self._dom
-        path_stack = tuple()
-        for key in path[:-1]:
-            path_stack = (*path_stack, key)
-            if key not in node:
-                new_node = dict()
-                node[key] = new_node
-                node = new_node
-            else:
-                match node[key]:
-                    case dict(_) as next_node:
-                        if index > 0 and path_stack in self.COROSYNC_KNOWN_SEC_NAMES_WITH_LIST:
-                            if index == 1:
-                                new_node = dict()
-                                node[key] = [next_node, new_node]
-                                node = new_node
-                            else:
-                                raise IndexError(f'index out of range: {index}')
-                        else:
-                            node = next_node
-                    case list(_) as li:
-                        if index > len(li):
-                            raise IndexError(f'index out of range: {index}')
-                        elif index == len(li):
-                            new_node = dict()
-                            li.append(new_node)
-                            node = new_node
-                        else:
-                            node = li[index]
-        key = path[-1]
-        if key not in node:
-            node[key] = value
-        else:
-            match node[key]:
-                case list(_) as li:
-                    if index > len(li):
-                        raise IndexError(f'index out of range: {index}')
-                    elif index == len(li):
-                        li.append(value)
-                    else:
-                        li[index] = value
-                case _:
-                    node[key] = value
-
-    def set(self, path, value, index=0):
-        try:
-            self._raw_set(path, value, index)
-        except KeyError:
-            raise ValueError("Invalid path \"{}\"".format(path)) from None
-        except IndexError:
-            raise ValueError(f'Index {index} out of range at path "{path}"') from None
-
-    @classmethod
-    def get_value(cls, path: str, index: int = 0):
-        """
-        Class method to get value
-        Return None if not found
-        """
-        inst = cls()
-        return inst.get(path, index)
-
-    @classmethod
-    def get_values(cls, path: str):
-        """
-        Class method to get value list matched by path
-        Return [] if not matched
-        """
-        inst = cls()
-        return inst.get_all(path)
-
-    @classmethod
-    def set_value(cls, path, value, index=0, config_file=None):
-        """
-        Class method to set value for path
-        Then write back to config file
-        """
-        inst = cls(config_file=config_file)
-        inst.set(path, value, index)
-        inst.save()
-
-    @classmethod
-    def remove_key(cls, path, index=0):
-        """
-        """
-        inst = cls()
-        inst.remove(path, index)
-        inst.save()
-
-    @classmethod
-    def transform_dom_with_list_schema(cls, dom):
-        # ensure every multi-value section is populated as a list if existing
-        query = corosync_config_format.DomQuery(dom)
-        for item in cls.COROSYNC_KNOWN_SEC_NAMES_WITH_LIST:
-            try:
-                parent = query.get(item[:-1])
-                node = parent[item[-1]]
-                if not isinstance(node, list):
-                    parent[item[-1]] = [node]
-            except KeyError:
-                pass
-
-
-def load_config_file(path=None):
-    if not path:
-        path = conf()
-    try:
-        with open(path, 'r', encoding='utf-8') as f:
-            dom = corosync_config_format.DomParser(f).dom()
-            ConfParser.transform_dom_with_list_schema(dom)
-            return dom
-    except (OSError, corosync_config_format.ParserException) as e:
-        raise ValueError(str(e)) from None
-
 
 
 @dataclasses.dataclass
@@ -735,58 +458,441 @@ class Link:
         setattr(self, field.name, value)
 
 
+def _parse_optional_int(raw: typing.Any) -> typing.Optional[int]:
+    if raw is None:
+        return None
+    try:
+        return int(raw)
+    except (ValueError, TypeError):
+        return None
+
+
+@dataclasses.dataclass
+class Node:
+    nodeid: typing.Optional[int] = None
+    name: typing.Optional[str] = None
+    addrs: dict[int, str] = dataclasses.field(default_factory=dict)
+    quorum_votes: typing.Optional[int] = None
+
+    @classmethod
+    def from_raw_node(cls, raw_node: dict[str, typing.Any]) -> "Node":
+        addrs = {
+            i: raw_node[f'ring{i}_addr']
+            for i in range(KNET_LINK_NUM_LIMIT)
+            if f'ring{i}_addr' in raw_node and raw_node[f'ring{i}_addr']
+        }
+        return cls(
+            nodeid=_parse_optional_int(raw_node.get('nodeid')),
+            name=raw_node.get('name'),
+            addrs=addrs,
+            quorum_votes=_parse_optional_int(raw_node.get('quorum_votes')),
+        )
+
+
+class NodeManager:
+    def __init__(self, config: "CorosyncConfig"):
+        self._config = config
+
+    def list(self) -> list[Node]:
+        """Return all nodes defined in nodelist.node."""
+        return [Node.from_raw_node(raw_node) for raw_node in self._config._nodelist()]
+
+    def get(
+        self,
+        *,
+        name: typing.Optional[str] = None,
+        nodeid: typing.Optional[int | str] = None,
+        addr: typing.Optional[str] = None,
+    ) -> typing.Optional[Node]:
+        """Find a node by name, nodeid, or any configured ring address."""
+        target_nodeid = int(nodeid) if nodeid is not None else None
+        target_addr = _canonical_addr(addr) if addr is not None else None
+        for node in self.list():
+            if name is not None and node.name == name:
+                return node
+            if target_nodeid is not None and node.nodeid == target_nodeid:
+                return node
+            if target_addr is not None and any(_canonical_addr(a) == target_addr for a in node.addrs.values()):
+                return node
+        return None
+
+    def free_nodeid(self) -> int:
+        """Return the lowest positive integer nodeid not currently in use."""
+        ids = {node.nodeid for node in self.list() if node.nodeid is not None}
+        if not ids:
+            return 1
+        max_id = max(ids) + 1
+        for i in range(1, max_id):
+            if i not in ids:
+                return i
+        return max_id
+
+    def add(
+        self,
+        name: str,
+        addrs: typing.Mapping[int, str],
+        nodeid: typing.Optional[int] = None,
+    ) -> Node:
+        """
+        Add a new node to nodelist.node.
+
+        Parameters:
+            * name: node name
+            * addrs: mapping of linknumber -> address
+            * nodeid: optional nodeid (auto-allocated via free_nodeid() if None)
+        """
+        if not addrs:
+            raise ValueError("At least one ring address is required.")
+        for linknum in addrs:
+            if not (0 <= linknum < KNET_LINK_NUM_LIMIT):
+                raise ValueError(f"Invalid linknumber: {linknum}. Must be between 0 and {KNET_LINK_NUM_LIMIT - 1}.")
+
+        existing_nodes = self.list()
+        if any(n.name == name for n in existing_nodes):
+            raise DuplicateNodeError(f"Node name '{name}' is already configured.")
+
+        if nodeid is None:
+            nodeid = self.free_nodeid()
+        elif any(n.nodeid == nodeid for n in existing_nodes):
+            raise DuplicateNodeError(f"Node ID {nodeid} is already configured.")
+
+        active_links = self._config._active_linknumbers()
+        if active_links:
+            missing = [ln for ln in active_links if ln not in addrs]
+            if missing:
+                raise MissingLinksError(missing)
+            unexpected = [ln for ln in sorted(addrs) if ln not in active_links]
+            if unexpected:
+                raise UnexpectedLinksError(unexpected)
+
+        canonical_map = self._config._canonical_ip_map()
+        seen_in_new: dict[typing.Any, int] = {}
+        for linknum, addr in addrs.items():
+            canon = _canonical_addr(addr)
+            if canon in canonical_map:
+                existing_nodeid, _ = canonical_map[canon]
+                raise DuplicateAddressError(addr, nodeid, existing_nodeid if existing_nodeid is not None else -1)
+            if canon in seen_in_new:
+                raise DuplicateAddressError(addr, nodeid, nodeid)
+            seen_in_new[canon] = linknum
+
+        raw_node: dict[str, typing.Any] = {}
+        for linknum in sorted(addrs):
+            raw_node[f'ring{linknum}_addr'] = addrs[linknum]
+        raw_node['name'] = name
+        raw_node['nodeid'] = str(nodeid)
+
+        nodelist = self._config._nodelist(create=True)
+        nodelist.append(raw_node)
+        return Node(nodeid=nodeid, name=name, addrs=dict(addrs))
+
+    def remove(
+        self,
+        *,
+        name: typing.Optional[str] = None,
+        nodeid: typing.Optional[int | str] = None,
+        addrs: typing.Optional[typing.Iterable[str]] = None,
+    ) -> typing.Optional[Node]:
+        """
+        Remove the first matching node by name, nodeid, or any configured ring address.
+        Returns the removed Node, or None if not found.
+        """
+        nodelist = self._config._nodelist()
+        if not nodelist:
+            return None
+
+        target_nodeid = str(nodeid) if nodeid is not None else None
+        target_addrs = {_canonical_addr(a) for a in addrs} if addrs is not None else set()
+
+        match_idx = -1
+        for idx, raw_node in enumerate(nodelist):
+            if name is not None and raw_node.get('name') == name:
+                match_idx = idx
+                break
+            if target_nodeid is not None and str(raw_node.get('nodeid', '')) == target_nodeid:
+                match_idx = idx
+                break
+            if target_addrs:
+                node_addrs = {
+                    _canonical_addr(raw_node[f'ring{i}_addr'])
+                    for i in range(KNET_LINK_NUM_LIMIT)
+                    if f'ring{i}_addr' in raw_node and raw_node[f'ring{i}_addr']
+                }
+                if node_addrs & target_addrs:
+                    match_idx = idx
+                    break
+
+        if match_idx == -1:
+            return None
+
+        removed_raw = nodelist.pop(match_idx)
+        return Node.from_raw_node(removed_raw)
+
+    def set_name(self, nodeid: int | str, name: str) -> bool:
+        """Set or update the name of a node identified by nodeid."""
+        target_id = str(nodeid)
+        for raw_node in self._config._nodelist():
+            if str(raw_node.get('nodeid', '')) == target_id:
+                raw_node['name'] = name
+                return True
+        return False
+
+    def local(self) -> typing.Optional[Node]:
+        """Find the local node by hostname, falling back to local NIC IP match."""
+        target_node = self.get(name=utils.this_node())
+        if target_node:
+            return target_node
+        for node in self.list():
+            for val in node.addrs.values():
+                try:
+                    if network_utils.InterfacesInfo.ip_in_local(val):
+                        return node
+                except Exception:
+                    pass
+        return None
+
+
+class CorosyncConfig:
+    """
+    Unified abstraction over a parsed corosync.conf DOM.
+    Owns schema normalization, config-wide properties, and shared invariants,
+    and exposes NodeManager (`nodes`) and LinkManager (`links`).
+    """
+    def __init__(self, dom: dict, path: typing.Optional[str]):
+        transform_dom_with_list_schema(dom)
+        self._dom = dom
+        self._path = path or conf()
+        self.nodes = NodeManager(self)
+        self.links = LinkManager(self)
+
+    @property
+    def dom(self) -> dict:
+        return self._dom
+
+    @classmethod
+    def load(cls, path: typing.Optional[str] = None) -> "CorosyncConfig":
+        if not path:
+            path = conf()
+        try:
+            with open(path, 'r', encoding='utf-8') as f:
+                dom = corosync_config_format.DomParser(f).dom()
+        except (OSError, corosync_config_format.ParserException) as e:
+            raise ValueError(str(e)) from None
+        return cls(dom, path)
+
+    @classmethod
+    def from_string(cls, data: str) -> "CorosyncConfig":
+        dom = corosync_config_format.DomParser(StringIO(data)).dom()
+        return cls(dom, None)
+
+    @classmethod
+    def from_template(cls) -> "CorosyncConfig":
+        return cls.from_string(COROSYNC_CONF_TEMPLATE)
+
+    def save(self, path: typing.Optional[str] = None, file_mode: int = 0o644) -> None:
+        if not path:
+            path = self._path
+        with utils.open_atomic(path, 'w', fsync=True, encoding='utf-8') as f:
+            corosync_config_format.DomSerializer(self._dom, f)
+            os.fchmod(f.fileno(), file_mode)
+
+    @property
+    def transport(self) -> str:
+        try:
+            return self._dom['totem']['transport']
+        except KeyError:
+            return 'knet'
+
+    @transport.setter
+    def transport(self, value: str) -> None:
+        self._dom.setdefault('totem', {})['transport'] = value
+
+    @property
+    def ip_version(self) -> typing.Optional[str]:
+        return (self._dom.get('totem') or {}).get('ip_version')
+
+    @ip_version.setter
+    def ip_version(self, value: str) -> None:
+        self._dom.setdefault('totem', {})['ip_version'] = value
+
+    @property
+    def is_ipv6(self) -> bool:
+        return self.ip_version == "ipv6"
+
+    @property
+    def cluster_name(self) -> typing.Optional[str]:
+        return (self._dom.get('totem') or {}).get('cluster_name')
+
+    @cluster_name.setter
+    def cluster_name(self, value: str) -> None:
+        self._dom.setdefault('totem', {})['cluster_name'] = value
+
+    @property
+    def logfile(self) -> typing.Optional[str]:
+        return (self._dom.get('logging') or {}).get('logfile')
+
+    @property
+    def qdevice_host(self) -> typing.Optional[str]:
+        quorum = self._dom.get('quorum')
+        if isinstance(quorum, dict):
+            device = quorum.get('device')
+            if isinstance(device, dict):
+                net = device.get('net')
+                if isinstance(net, dict):
+                    return net.get('host')
+        return None
+
+    def set_totem_option(self, key: str, value: typing.Any) -> None:
+        if not key or '.' in key or key == 'interface':
+            raise ValueError(f'Invalid totem option: {key}')
+        self._dom.setdefault('totem', {})[key] = value
+
+    def is_qdevice_configured(self) -> bool:
+        quorum_config = self._dom.get("quorum")
+        if isinstance(quorum_config, dict):
+            device_config = quorum_config.get("device")
+            return isinstance(device_config, dict) and device_config.get("model") == "net"
+        return False
+
+    def configure_qdevice(
+        self,
+        *,
+        host: str,
+        port: int | str,
+        algorithm: str,
+        tie_breaker: str,
+        tls: str,
+        votes: typing.Optional[int] = None,
+        heuristics: typing.Optional[dict[str, typing.Any]] = None,
+    ) -> None:
+        device_config: dict[str, typing.Any] = {
+            "model": "net",
+            "net": {
+                "tls": tls,
+                "host": host,
+                "port": port,
+                "algorithm": algorithm,
+                "tie_breaker": tie_breaker,
+            },
+        }
+        if votes is not None:
+            device_config["votes"] = votes
+        if heuristics is not None:
+            device_config["heuristics"] = dict(heuristics)
+        self._dom.setdefault("quorum", {})["device"] = device_config
+
+    def remove_qdevice(self) -> None:
+        quorum_config = self._dom.get("quorum")
+        if isinstance(quorum_config, dict):
+            quorum_config.pop("device", None)
+
+    @property
+    def two_node(self) -> bool:
+        return str((self._dom.get('quorum') or {}).get('two_node')) == '1'
+
+    @two_node.setter
+    def two_node(self, enabled: bool) -> None:
+        if not isinstance(self._dom.get('quorum'), dict):
+            self._dom['quorum'] = {}
+        self._dom['quorum']['two_node'] = 1 if enabled else 0
+
+    def sync_two_node(self, expected_votes: typing.Optional[int] = None) -> bool:
+        """
+        Synchronize quorum.two_node based on configured node votes and QDevice state.
+
+        :param expected_votes: Fallback total node votes for non-nodelist (UDP multicast)
+            configurations where node entries are not listed in corosync.conf.
+        """
+        if self.is_qdevice_configured():
+            self.two_node = False
+            return False
+        nodes = self.nodes.list()
+        if nodes:
+            total_node_votes = sum(
+                (n.quorum_votes if n.quorum_votes is not None else 1)
+                for n in nodes
+            )
+            need_two_node = total_node_votes == 2
+        else:
+            # Non-nodelist configuration (e.g. UDP multicast)
+            if expected_votes is not None:
+                need_two_node = expected_votes == 2
+            else:
+                raw_expected = (self._dom.get('quorum') or {}).get('expected_votes')
+                if raw_expected is not None:
+                    need_two_node = str(raw_expected) == '2'
+                else:
+                    return self.two_node
+        self.two_node = need_two_node
+        return need_two_node
+
+    def local_interfaces(self) -> list[str]:
+        """Return unique NIC names configured for Corosync on the local node."""
+        target_node = self.nodes.local()
+        if not target_node:
+            return []
+        corosync_nics: list[str] = []
+        for idx in sorted(target_node.addrs):
+            nic = None
+            try:
+                nic = network_utils.get_nic_by_subnet_of_addr(target_node.addrs[idx])
+            except Exception:
+                pass
+            if nic and nic not in corosync_nics:
+                corosync_nics.append(nic)
+        return corosync_nics
+
+    def _nodelist(self, create: bool = False) -> list[dict]:
+        try:
+            nodelist = self._dom['nodelist']['node']
+        except KeyError:
+            if not create:
+                return []
+            self._dom.setdefault('nodelist', {})['node'] = []
+            return self._dom['nodelist']['node']
+        assert isinstance(nodelist, list)
+        return nodelist
+
+    def _active_linknumbers(self) -> list[int]:
+        linknumbers: set[int] = set()
+        for raw_node in self._nodelist():
+            for i in range(KNET_LINK_NUM_LIMIT):
+                if f'ring{i}_addr' in raw_node and raw_node[f'ring{i}_addr']:
+                    linknumbers.add(i)
+        return sorted(linknumbers)
+
+    def _canonical_ip_map(self) -> dict[typing.Any, tuple[typing.Optional[int], int]]:
+        ip_map: dict[typing.Any, tuple[typing.Optional[int], int]] = {}
+        for raw_node in self._nodelist():
+            nodeid = _parse_optional_int(raw_node.get('nodeid'))
+            for i in range(KNET_LINK_NUM_LIMIT):
+                addr = raw_node.get(f'ring{i}_addr')
+                if addr:
+                    ip_map[_canonical_addr(addr)] = (nodeid, i)
+        return ip_map
+
+
 class LinkManager:
-    class LinkManageException(Exception):
-        pass
-
-    @dataclasses.dataclass
-    class MissingNodesException(LinkManageException):
-        nodeids: list[int]
-
-    @dataclasses.dataclass
-    class DuplicatedNodeAddressException(LinkManageException):
-        address: str
-        node1: int
-        node2: int
-
     LINK_OPTIONS_UPDATABLE = {
         field.name
         for field in dataclasses.fields(Link)
         if field.name not in {'linknumber', 'nodes'}
     }
 
-    def __init__(self, config: dict):
+    def __init__(self, config: CorosyncConfig):
         self._config = config
 
-    @staticmethod
-    def load_config_file(path=None):
-        return LinkManager(load_config_file(path))
-
-    @staticmethod
-    def write_config_file(dom, path=None, file_mode=0o644):
-        if not path:
-            path = conf()
-        with utils.open_atomic(path, 'w', fsync=True, encoding='utf-8') as f:
-            corosync_config_format.DomSerializer(dom, f)
-            os.fchmod(f.fileno(), file_mode)
-
-    def totem_transport(self):
-        try:
-            return self._config['totem']['transport']
-        except KeyError:
-            return 'knet'
+    def active_linknumbers(self) -> list[int]:
+        return self._config._active_linknumbers()
 
     def links(self) -> list[typing.Optional[Link]]:
         """Returns a list of links, indexed by linknumber.
         The length of returned list is always KNET_LINK_NUM_LIMIT.
         If a link with certain linknumber does not exist, the corresponding list item is None."""
-        assert self.totem_transport() == 'knet'
-        try:
-            nodelist = self._config['nodelist']['node']
-        except KeyError:
+        assert self._config.transport == 'knet'
+        nodelist = self._config._nodelist()
+        if not nodelist:
             return list()
-        assert isinstance(nodelist, list)
-        assert nodelist
         assert all('nodeid' in node for node in nodelist)
         ids = [int(node['nodeid']) for node in nodelist]
         names = self._get_node_names(nodelist)
@@ -806,7 +912,7 @@ class LinkManager:
             link.nodes = link_nodes
             links[i] = link
         try:
-            interfaces = self._config['totem']['interface']
+            interfaces = self._config.dom['totem']['interface']
         except KeyError:
             return links
         assert isinstance(interfaces, list)
@@ -816,14 +922,13 @@ class LinkManager:
             for i, link in enumerate(links)
         ]
 
-    def update_link(self, linknumber: int, options: dict[str, str|None]) -> dict:
+    def update_link(self, linknumber: int, options: dict[str, str|None]) -> None:
         """update link options
 
         Parameters:
             * linknumber: the link to update
             * options: specify the options to update. Not specified options will not be changed.
                        Specify None value will reset the option to its default value.
-        Returns: updated configuration dom. The internal state of LinkManager is also updated.
         """
         links = self.links()
         if linknumber >= KNET_LINK_NUM_LIMIT or links[linknumber] is None:
@@ -837,9 +942,10 @@ class LinkManager:
                     ', '.join(self.LINK_OPTIONS_UPDATABLE),
                 ))
         links[linknumber].load_options(options)
-        assert 'totem' in self._config
+        dom = self._config.dom
+        assert 'totem' in dom
         try:
-            interfaces = self._config['totem']['interface']
+            interfaces = dom['totem']['interface']
             assert isinstance(interfaces, list)
         except KeyError:
             interfaces = list()
@@ -864,70 +970,50 @@ class LinkManager:
         else:
             if interface_index == -1:
                 interfaces.append(interface)
-        if not interfaces and 'interface' in self._config['totem']:
-            del self._config['totem']['interface']
+        if not interfaces and 'interface' in dom['totem']:
+            del dom['totem']['interface']
         else:
-            self._config['totem']['interface'] = interfaces
-        return self._config
+            dom['totem']['interface'] = interfaces
 
-    def update_node_addr(self, linknumber: int, node_addresses: typing.Mapping[int, str]) -> dict:
+    def update_node_addr(self, linknumber: int, node_addresses: typing.Mapping[int, str]) -> None:
         """Update the network addresses of the specified nodes on the specified link.
 
         Parameters:
             * linknumber: the link to update
             * node_addresses: a mapping of nodeid->addr
-        Returns: updated configuration dom. The internal state of LinkManager is also updated.
         """
         links = self.links()
         if linknumber >= KNET_LINK_NUM_LIMIT or links[linknumber] is None:
             raise ValueError(f'Link {linknumber} does not exist.')
-        return self.__upsert_node_addr_impl(self._config, links, linknumber, node_addresses)
+        self.__upsert_node_addr_impl(self._config, links, linknumber, node_addresses)
 
     @staticmethod
     def __upsert_node_addr_impl(
-            config: dict, links: typing.Sequence[Link],
+            config: CorosyncConfig, links: typing.Sequence[Link],
             linknumber: int, node_addresses: typing.Mapping[int, str],
-    ) -> dict:
-        """Add a new link or updating the node addresses in an existing link.
-        Args:
-            config: [in/out] the configuration dom
-            links: [in] parsed link data
-            linknumber: [in] the linknunmber to add or update
-            node_addresses: [in] a mapping from nodeid to node address.
-
-        Returns:
-            a reference to in/out arg `config`
-        """
+    ) -> None:
+        """Add a new link or update the node addresses in an existing link."""
         existing_addr_node_map = {
-            network_utils.IP(node.addr).ip_address: node.nodeid
-            for link in links if link is not None
-                for node in link.nodes
-            if node.addr != ''
+            canon: nodeid
+            for canon, (nodeid, _) in config._canonical_ip_map().items()
         }
         for nodeid, addr in node_addresses.items():
             found = next((node for node in links[linknumber].nodes if node.nodeid == nodeid), None)
             if found is None:
                 raise ValueError(f'Unknown nodeid {nodeid}.')
-            canonical_addr = network_utils.IP(addr).ip_address
-            if (
-                    found.addr == ''    # adding a new addr
-                    or network_utils.IP(found.addr).ip_address != canonical_addr    # updating a addr and the new value is not the same as the old value
-            ):
-                # need to change uniqueness
+            canonical_addr = _canonical_addr(addr)
+            if found.addr == '' or _canonical_addr(found.addr) != canonical_addr:
                 existing = existing_addr_node_map.get(canonical_addr, None)
                 if existing is not None:
-                    raise LinkManager.DuplicatedNodeAddressException(addr, nodeid, existing)
+                    raise DuplicateAddressError(addr, nodeid, existing if existing is not None else -1)
             found.addr = addr
             existing_addr_node_map[canonical_addr] = found.nodeid
-        nodes = config['nodelist']['node']
-        assert isinstance(nodes, list)
-        for node in nodes:
+        for node in config._nodelist():
             updated_addr = node_addresses.get(int(node['nodeid']), None)
             if updated_addr is not None:
                 node[f'ring{linknumber}_addr'] = updated_addr
-        return config
 
-    def add_link(self, node_addresses: typing.Mapping[int, str], options: dict[str, str|None]) -> dict:
+    def add_link(self, node_addresses: typing.Mapping[int, str], options: dict[str, str|None]) -> None:
         links = self.links()
         next_linknumber = next((i for i, link in enumerate(links) if link is None), -1)
         if next_linknumber == -1:
@@ -935,35 +1021,32 @@ class LinkManager:
         nodes = next(x for x in links if x is not None).nodes
         unspecified_nodes = [node.nodeid for node in nodes if node.nodeid not in node_addresses]
         if unspecified_nodes:
-            raise self.MissingNodesException(unspecified_nodes)
+            raise MissingNodesError(unspecified_nodes)
         links[next_linknumber] = Link(next_linknumber, [dataclasses.replace(node, addr='') for node in nodes])
         self.__upsert_node_addr_impl(self._config, links, next_linknumber, node_addresses)
-        return self.update_link(next_linknumber, options)
+        self.update_link(next_linknumber, options)
 
-    def remove_link(self, linknumber: int) -> dict:
+    def remove_link(self, linknumber: int) -> None:
         """Remove the specified link.
 
         Parameters:
-            * linknumber: the link to update
-        Returns: updated configuration dom. The internal state of LinkManager is also updated.
+            * linknumber: the link to remove
         """
         links = self.links()
         if linknumber >= KNET_LINK_NUM_LIMIT or links[linknumber] is None:
             raise ValueError(f'Link {linknumber} does not exist.')
         if sum(1 if link is not None else 0 for link in links) <= 1:
             raise ValueError('Cannot remove the last link.')
-        nodes = self._config['nodelist']['node']
-        assert isinstance(nodes, list)
-        for node in nodes:
+        for node in self._config._nodelist():
             del node[f'ring{linknumber}_addr']
-        assert 'totem' in self._config
-        if 'interface' not in self._config['totem']:
-            return self._config
-        interfaces = self._config['totem']['interface']
+        dom = self._config.dom
+        assert 'totem' in dom
+        if 'interface' not in dom['totem']:
+            return
+        interfaces = dom['totem']['interface']
         assert isinstance(interfaces, list)
         interfaces = [interface for interface in interfaces if int(interface['linknumber']) != linknumber]
-        self._config['totem']['interface'] = interfaces
-        return self._config
+        dom['totem']['interface'] = interfaces
 
     @staticmethod
     def _get_node_names(nodelist: list) -> list[str]:

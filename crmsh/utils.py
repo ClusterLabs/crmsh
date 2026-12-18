@@ -35,7 +35,7 @@ from dataclasses import dataclass
 
 import crmsh.parallax
 import crmsh.user_of_host
-from . import config, sh, corosync, cibquery, storage_utils, network_utils
+from . import config, sh, cibquery, storage_utils, network_utils
 from . import userdir
 from . import constants
 from . import options
@@ -1663,15 +1663,6 @@ def fetch_lifetime_opt(args, iso8601=True):
     return None
 
 
-def get_address_list_from_corosync_conf():
-    """
-    Return a list of addresses configured in corosync.conf
-    """
-    if not os.path.exists(corosync.conf()):
-        return []
-    return corosync.get_values("nodelist.node.ring0_addr")
-
-
 def list_cluster_nodes(no_reg=False) -> list[str]:
     '''
     Returns a list of nodes in the cluster.
@@ -2027,46 +2018,6 @@ def debug_timestamp():
     return datetime.datetime.now().strftime('%Y/%m/%d %H:%M:%S')
 
 
-def get_nodeinfo_from_cmaptool():
-    nodeid_ip_dict = {}
-    rc, out = ShellUtils().get_stdout("corosync-cmapctl -b runtime.members")
-    if rc != 0:
-        return nodeid_ip_dict
-
-    for line in out.split('\n'):
-        match = re.search(r'members\.(.*)\.ip', line)
-        if match:
-            node_id = match.group(1)
-            iplist = re.findall(r'[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}', line)
-            nodeid_ip_dict[node_id] = iplist
-    return nodeid_ip_dict
-
-
-def get_iplist_from_name(name):
-    """
-    Given node host name, return this host's ip list in corosync cmap
-    """
-    ip_list = []
-    nodeid = get_nodeid_from_name(name)
-    if not nodeid:
-        return ip_list
-    nodeinfo = {}
-    nodeinfo = get_nodeinfo_from_cmaptool()
-    if not nodeinfo:
-        return ip_list
-    return nodeinfo[nodeid]
-
-
-def valid_nodeid(nodeid):
-    if not ServiceManager().service_is_active('corosync.service'):
-        return False
-
-    for _id, _ in get_nodeinfo_from_cmaptool().items():
-        if _id == nodeid:
-            return True
-    return False
-
-
 def get_nodeid_from_name(name):
     crm_mon_xml_parser = xmlutil.CrmMonXMLParser()
     if crm_mon_xml_parser.is_node_remote(name):
@@ -2096,25 +2047,6 @@ def package_is_installed(pkg, remote_addr=None):
         # check on local
         rc, _ = ShellUtils().get_stdout(cmd)
     return rc == 0
-
-
-def calculate_quorate_status(expected_votes=-1, actual_votes=-1):
-    """
-    Given expected votes and actual votes, calculate if is quorated
-    """
-    if expected_votes <= 0 or actual_votes < 0:
-        quorum_votes_dict = get_quorum_votes_dict()
-        expected_votes = quorum_votes_dict.get("Expected")
-        actual_votes = quorum_votes_dict.get("Total")
-    return int(actual_votes)/int(expected_votes) > 0.5
-
-
-def get_quorum_votes_dict(remote=None):
-    """
-    Return a dictionary which contain expect votes and total votes
-    """
-    out = sh.cluster_shell().get_stdout_or_raise_error("corosync-quorumtool -s", remote, success_exit_status={0, 2})
-    return dict(re.findall(r"(Expected|Total) votes:\s+(\d+)", out))
 
 
 @dataclass
@@ -2287,15 +2219,6 @@ def cluster_with_quorum(peer=None):
     Check if current cluster has quorum
     """
     return xmlutil.CrmMonXMLParser(peer).with_quorum()
-
-
-def is_2node_cluster_without_qdevice():
-    """
-    Check if current cluster has two nodes without qdevice
-    """
-    current_num = len(list_cluster_nodes())
-    qdevice_num = 1 if corosync.is_qdevice_configured() else 0
-    return (current_num + qdevice_num) == 2
 
 
 def get_pcmk_delay_max_configured_value() -> int:
@@ -2796,45 +2719,37 @@ class VerifyResult(IntFlag):
         return self in self.SUCCESS | self.WARNING
 
 
-def validate_and_get_reachable_nodes(
-        nodes_from_args: typing.List[str] = [],
-        all_nodes: bool = False,
-        include_remote: bool = False
-    ) -> typing.List[str]:
-
-    no_cib = False
-    cluster_member_list = list_cluster_nodes()
-    if not cluster_member_list:
-        cluster_member_list = get_address_list_from_corosync_conf()
-        if cluster_member_list:
-            no_cib = True
-    if not cluster_member_list:
-        fatal("Cannot get the member list of the cluster")
-
-    pcmk_remote_list = []
-    if include_remote:
-        pcmk_remote_list = xmlutil.CrmMonXMLParser().get_node_list(online=True, node_type="remote")
-
-    local_node = this_node()
-
-    member_list = []
-    remote_list = []
-    if nodes_from_args:
-        member_list = [node for node in nodes_from_args if node in cluster_member_list]
-        remote_list = [node for node in nodes_from_args if node in pcmk_remote_list]
-        invalid_nodes = set(nodes_from_args) - set(member_list) - set(remote_list)
+def select_target_nodes(
+        requested: typing.Sequence[str],
+        all_nodes: bool,
+        known_nodes: typing.Sequence[str],
+) -> list[str]:
+    """
+    Validate requested node names against known_nodes, or expand --all / default to local node.
+    """
+    if requested:
+        known_set = set(known_nodes)
+        invalid_nodes = [n for n in requested if n not in known_set]
         if invalid_nodes:
             fatal(f"Node \"{', '.join(invalid_nodes)}\" is not in the cluster")
-    elif all_nodes:
-        member_list, remote_list = cluster_member_list, pcmk_remote_list
-    else:
-        return [local_node]
+        return list(requested)
+    if all_nodes:
+        return list(known_nodes)
+    return [this_node()]
 
-    # Filter out unreachable nodes
-    member_list = network_utils.get_reachable_node_list(member_list)
-    if no_cib:
+
+def filter_reachable_cluster_nodes(
+        nodes: typing.Sequence[str],
+        verify_peer_membership: bool = True,
+) -> list[str]:
+    """
+    Filter nodes by SSH reachability and optionally verify mutual cluster membership on offline peers.
+    """
+    member_list = network_utils.get_reachable_node_list(list(nodes))
+    if not verify_peer_membership:
         return member_list
 
+    local_node = this_node()
     shell = sh.cluster_shell()
     crm_mon_inst = xmlutil.CrmMonXMLParser()
     for node in member_list[:]:
@@ -2844,8 +2759,7 @@ def validate_and_get_reachable_nodes(
         if not re.search(rf"^{local_node}\(\d\): member", out, re.M):
             logger.error("From the view of node '%s', node '%s' is not a member of the cluster", node, local_node)
             member_list.remove(node)
-
-    return member_list + remote_list
+    return member_list
 
 
 def able_to_restart_cluster(in_maintenance_mode: bool = False) -> bool:

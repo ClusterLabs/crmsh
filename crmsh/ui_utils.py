@@ -165,10 +165,10 @@ def validate_arguments(f, args, nskip=0):
                          (mknamed(), max_args-nskip, len(args)-nskip))
 
 
-def parse_and_validate_node_args(command_name, *args) -> tuple[list[str], bool]:
+def parse_node_args(command_name, *args) -> tuple[list[str], bool, bool]:
     '''
-    Parses option for node-related commands
-    Then validates and returns the reachable node list and now flag
+    Parses options for node-related commands.
+    Returns (node_args, all_nodes, now_flag).
     '''
     action_target = "node" if command_name in ["standby", "online"] else "cluster service"
     action = f"{command_name} {action_target}"
@@ -214,7 +214,4 @@ future release. Use `crm node standby [<node>] off` instead."""
     if options.all and args:
         raise ValueError("Should either use --all or specific node(s)")
 
-    include_remote = command_name in ["standby", "online"]
-    nodes = utils.validate_and_get_reachable_nodes(args, options.all, include_remote)
-
-    return nodes, getattr(options, "now", False)
+    return list(args), options.all, getattr(options, "now", False)

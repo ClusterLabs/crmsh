@@ -150,7 +150,7 @@ def check_quorum_status(local_node: str) -> CheckResult:
             "Check if the corosync service is running.",
         )
     try:
-        quorum_info = _parse_quorum_status(result.stdout.decode('utf-8', 'replace'))
+        quorum_info = corosync.parse_quorum_status(result.stdout.decode('utf-8', 'replace'))
     except ValueError as e:
         return CheckResult(
             CHECK_NAME,
@@ -188,58 +188,7 @@ def check_quorum_status(local_node: str) -> CheckResult:
     )
 
 
-@dataclasses.dataclass
-class _QuorumInfo:
-    expected_votes: int
-    total_votes: int
-    quorum: int
-    quorate: bool
-
-
-def _parse_quorum_status(output: str) -> _QuorumInfo:
-    """
-    Parses the output of 'corosync-quorumtool -s' to extract
-    expected_votes, total_votes, quorum, and quorate status from Flags.
-    """
-    expected_votes = None
-    total_votes = None
-    quorum = None
-    quorate = None
-    for line in output.splitlines():
-        line = line.strip()
-        if ':' not in line:
-            continue
-        key, val = line.split(':', 1)
-        key = key.strip()
-        val = val.strip()
-        parts = val.split()
-        if not parts and key != 'Flags':
-            continue
-        if key == 'Expected votes':
-            expected_votes = int(parts[0])
-        elif key == 'Total votes':
-            total_votes = int(parts[0])
-        elif key == 'Quorum':
-            quorum = int(parts[0])
-        elif key == 'Flags':
-            quorate = 'Quorate' in parts
-    if expected_votes is None:
-        raise ValueError("Missing 'Expected votes' in quorum status output")
-    if total_votes is None:
-        raise ValueError("Missing 'Total votes' in quorum status output")
-    if quorum is None:
-        raise ValueError("Missing 'Quorum' in quorum status output")
-    if quorate is None:
-        raise ValueError("Missing 'Flags' in quorum status output")
-    return _QuorumInfo(
-        expected_votes=expected_votes,
-        total_votes=total_votes,
-        quorum=quorum,
-        quorate=quorate,
-    )
-
-
-def check_nodeid_to_nodename_mapping(local_node: str, config: dict) -> CheckResult:
+def check_nodeid_to_nodename_mapping(local_node: str, config: corosync.CorosyncConfig) -> CheckResult:
     """
     Check against the mismatch of nodeid to nodename mapping between corosync.conf and CIB.
     """
@@ -277,23 +226,11 @@ def check_nodeid_to_nodename_mapping(local_node: str, config: dict) -> CheckResu
             None,
         )
 
-    try:
-        config_nodelist = config['nodelist']['node']
-    except KeyError:
-        config_nodelist = []
-    if not isinstance(config_nodelist, list):
-        config_nodelist = [config_nodelist]
-    corosync_id_to_name = {}
-    for node in config_nodelist:
-        nodeid_str = node.get('nodeid')
-        name = node.get('name')
-        if nodeid_str is not None:
-            try:
-                nodeid = int(nodeid_str)
-            except ValueError:
-                continue
-            if name is not None:
-                corosync_id_to_name[nodeid] = name
+    corosync_id_to_name = {
+        node.nodeid: node.name
+        for node in config.nodes.list()
+        if node.nodeid is not None and node.name is not None
+    }
 
     cib_id_to_name = {node.node_id: node.uname for node in cib_nodes}
     if corosync_id_to_name == cib_id_to_name:
@@ -427,12 +364,12 @@ def _parse_links_status(output: str) -> dict[int, dict[int, str]]:
     return links
 
 
-def check_deprecated_transport(local_node: str, lm: corosync.LinkManager) -> CheckResult:
+def check_deprecated_transport(local_node: str, config: corosync.CorosyncConfig) -> CheckResult:
     """
     Check if corosync transport is knet. Give a warning if non-knet transport is used.
     """
     CHECK_NAME = "Check Deprecated Corosync Transport"
-    transport = lm.totem_transport()
+    transport = config.transport
 
     if transport != 'knet':
         return CheckResult(
@@ -454,23 +391,23 @@ def check_deprecated_transport(local_node: str, lm: corosync.LinkManager) -> Che
     )
 
 
-def check_knet_link_network_interface(local_node: str, lm: corosync.LinkManager) -> CheckResult:
+def check_knet_link_network_interface(local_node: str, config: corosync.CorosyncConfig) -> CheckResult:
     """
     Check if multiple knet links are configured on different network interfaces.
     """
     CHECK_NAME = "Check Knet Link Network Interface"
-    if lm.totem_transport() != 'knet':
+    if config.transport != 'knet':
         return CheckResult(
             CHECK_NAME,
             True,
             [local_node],
             0,
-            f"Corosync transport is '{lm.totem_transport()}'; KNet link check is not applicable.",
+            f"Corosync transport is '{config.transport}'; KNet link check is not applicable.",
             None,
         )
 
     link_addrs: dict[int, str] = {}  # Maps link number to any configured node address on that link
-    for link in lm.links():
+    for link in config.links.links():
         if link is None:
             continue
         for node in link.nodes:
@@ -548,12 +485,12 @@ def check_knet_link_network_interface(local_node: str, lm: corosync.LinkManager)
     )
 
 
-def check_qdevice_network_interface(local_node: str, config: dict) -> CheckResult:
+def check_qdevice_network_interface(local_node: str, config: corosync.CorosyncConfig) -> CheckResult:
     """
     Check if QNetd is configured on a network interface distinct from Corosync links.
     """
     CHECK_NAME = "Check QDevice Network Interface"
-    if not corosync.is_qdevice_configured_from_config(config):
+    if not config.is_qdevice_configured():
         return CheckResult(
             CHECK_NAME,
             True,
@@ -563,10 +500,8 @@ def check_qdevice_network_interface(local_node: str, config: dict) -> CheckResul
             None,
         )
 
-    device_config = config.get("quorum", {}).get("device", {})
-
-    net_config = device_config.get("net", {})
-    if not isinstance(net_config, dict) or not net_config.get("host"):
+    qnetd_host = config.qdevice_host
+    if not qnetd_host:
         return CheckResult(
             CHECK_NAME,
             False,
@@ -576,8 +511,7 @@ def check_qdevice_network_interface(local_node: str, config: dict) -> CheckResul
             "Configure a valid host for QNetd in corosync.conf.",
         )
 
-    qnetd_host = net_config["host"]
-    corosync_nics = corosync.get_corosync_interfaces()
+    corosync_nics = config.local_interfaces()
     if not corosync_nics:
         return CheckResult(
             CHECK_NAME,
@@ -699,13 +633,13 @@ def _parse_qdevice_status(output: str) -> list[_QDeviceNodeStatus]:
 
 def check_qdevice_status(
     local_node: str,
-    config: dict,
+    config: corosync.CorosyncConfig,
 ) -> CheckResult:
     """
     Check if QDevice status is operational on each node in quorumtool output.
     """
     CHECK_NAME = "Check QDevice Status"
-    if not corosync.is_qdevice_configured_from_config(config):
+    if not config.is_qdevice_configured():
         return CheckResult(
             CHECK_NAME,
             True,
@@ -822,7 +756,7 @@ def check_health(
         return
 
     try:
-        corosync_config = corosync.load_config_file()
+        corosync_config = corosync.CorosyncConfig.load()
     except ValueError as e:
         logger.error("Failed to load or parse corosync.conf: %s", e)
         yield CheckResult(
@@ -835,15 +769,13 @@ def check_health(
         )
         return
 
-    lm = corosync.LinkManager(corosync_config)
-
     if not local_only:
         if nodes is None:
             nodes = utils.list_cluster_nodes() or [local_node]
         yield validate_config_file_consistency(nodes)
 
-    yield check_deprecated_transport(local_node, lm)
-    yield check_knet_link_network_interface(local_node, lm)
+    yield check_deprecated_transport(local_node, corosync_config)
+    yield check_knet_link_network_interface(local_node, corosync_config)
     yield check_qdevice_network_interface(local_node, corosync_config)
     yield check_quorum_status(local_node)
     yield check_qdevice_status(local_node, corosync_config)

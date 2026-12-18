@@ -354,7 +354,7 @@ def check_unsupported_corosync_features(handler: CheckResultHandler):
     conf_path = corosync.conf()
     with open(conf_path, 'r', encoding='utf-8') as f:
         config = corosync_config_format.DomParser(f).dom()
-        corosync.ConfParser.transform_dom_with_list_schema(config)
+        corosync.transform_dom_with_list_schema(config)
     if config['totem'].get('rrp_mode', None) in {'active', 'passive'}:
         handler.handle_problem(
             True, False, handler.LEVEL_ERROR,
@@ -433,7 +433,7 @@ def migrate_corosync_conf(local: bool):
     conf_path = corosync.conf()
     with open(conf_path, 'r', encoding='utf-8') as f:
         config = corosync_config_format.DomParser(f).dom()
-        corosync.ConfParser.transform_dom_with_list_schema(config)
+        corosync.transform_dom_with_list_schema(config)
     logger.info('Migrating corosync configuration...')
     migrate_corosync_conf_impl(config)
     shutil.copy(conf_path, conf_path + '.bak')
@@ -461,7 +461,7 @@ def migrate_corosync_conf(local: bool):
 
 def migrate_corosync_conf_impl(config):
     assert 'totem' in config
-    corosync.ConfParser.transform_dom_with_list_schema(config)
+    corosync.transform_dom_with_list_schema(config)
     migrate_transport(config)
     migrate_crypto(config)
     migrate_rrp(config)
@@ -525,7 +525,7 @@ def migrate_multicast(dom):
             bindnetaddr_fixer = _BindnetaddrFixer(node_interfaces[node.uname].interfaces())
             with open(node_configs[node.uname], 'r', encoding='utf-8') as f:
                 root = corosync_config_format.DomParser(f).dom()
-                corosync.ConfParser.transform_dom_with_list_schema(root)
+                corosync.transform_dom_with_list_schema(root)
                 interfaces = root['totem']['interface']
                 addresses = {f'ring{i}_addr': bindnetaddr_fixer.fix_bindnetaddr(x['bindnetaddr']) for i, x in enumerate(interfaces)}
                 logger.info("Node %s: %s: %s", node.node_id, node.uname, addresses)

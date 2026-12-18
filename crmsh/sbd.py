@@ -286,6 +286,7 @@ class SBDTimeout(object):
             self,
             diskless_sbd: bool,
             quiet: bool,
+            corosync_cfg: corosync.CorosyncConfig,
             context: typing.Optional[bootstrap.GlobalVariables] = None,
             sbd_devices: typing.Optional[typing.List[str]] = None,
     ):
@@ -293,6 +294,7 @@ class SBDTimeout(object):
         Init function
         """
         self.context = context
+        self.corosync_cfg = corosync_cfg
         self.disk_based = not diskless_sbd
         self.sbd_devices = sbd_devices or []
         self.sbd_msgwait = None
@@ -358,7 +360,7 @@ class SBDTimeout(object):
         When using disk-based SBD with QDevice, the watchdog timeout must also
         cover the QDevice sync timeout
         """
-        watchdog_with_qdevice = self.get_sbd_watchdog_timeout_with_qdevice()
+        watchdog_with_qdevice = self.get_sbd_watchdog_timeout_with_qdevice(self.corosync_cfg)
         # add sbd and qdevice together from beginning
         if watchdog_with_qdevice is None and self.context.qdevice_inst:
             watchdog_with_qdevice = self.SBD_WATCHDOG_TIMEOUT_DEFAULT_WITH_QDEVICE
@@ -391,7 +393,7 @@ class SBDTimeout(object):
         When using diskless SBD with Qdevice, adjust value of sbd_watchdog_timeout
         """
         # add sbd after qdevice started
-        if corosync.is_qdevice_configured() and ServiceManager().service_is_active("corosync-qdevice.service"):
+        if self.corosync_cfg.is_qdevice_configured() and ServiceManager().service_is_active("corosync-qdevice.service"):
             qdevice_sync_timeout = qdevice.QDevice.get_qdevice_sync_timeout()
             if self.sbd_watchdog_timeout <= qdevice_sync_timeout:
                 watchdog_timeout_with_qdevice = qdevice_sync_timeout + self.QDEVICE_SYNC_TIMEOUT_MARGIN
@@ -451,13 +453,13 @@ class SBDTimeout(object):
         return max(1, int(1.2 * (timeout + servant_restart_interval)))
 
     @staticmethod
-    def get_sbd_watchdog_timeout_with_qdevice() -> int|None:
+    def get_sbd_watchdog_timeout_with_qdevice(corosync_cfg: corosync.CorosyncConfig) -> int|None:
         """
         Get the watchdog timeout required by QDevice: qdevice_sync_timeout + 5
 
         Returns None when QDevice is not configured or not running yet
         """
-        if not corosync.is_qdevice_configured() or not ServiceManager().service_is_active("corosync-qdevice.service"):
+        if not corosync_cfg.is_qdevice_configured() or not ServiceManager().service_is_active("corosync-qdevice.service"):
             return None
         return qdevice.QDevice.get_qdevice_sync_timeout() + SBDTimeout.QDEVICE_SYNC_TIMEOUT_MARGIN
 
@@ -474,7 +476,7 @@ class SBDTimeout(object):
         """
         Load necessary configurations for both disk-based/disk-less sbd
         """
-        self.two_node_without_qdevice = utils.is_2node_cluster_without_qdevice()
+        self.two_node_without_qdevice = self.corosync_cfg.two_node
         self.crashdump_watchdog_timeout = SBDUtils.get_crashdump_watchdog_timeout()
         dev_list = SBDUtils.get_sbd_device_from_config()
         self.sbd_devices = dev_list
@@ -500,17 +502,21 @@ class SBDTimeout(object):
         logger.debug("Inspect SBDTimeout: %s", vars(self))
 
     @classmethod
-    def get_sbd_metadata_expected(cls, sbd_devices: list[str]|None = None) -> tuple[int, int]:
+    def get_sbd_metadata_expected(
+            cls,
+            corosync_cfg: corosync.CorosyncConfig,
+            sbd_devices: list[str]|None = None,
+    ) -> tuple[int, int]:
         """
         Get the expected sbd watchdog timeout and msgwait for disk-based sbd
         Make sure the expected msgwait >= 2 * expected watchdog timeout
         sbd_devices overrides the configured devices, e.g. when devices are about to be added
         """
-        instance = cls(False, True, None)
+        instance = cls(False, True, corosync_cfg)
         instance._load_configurations_from_runtime()
         if sbd_devices:
             instance.sbd_devices = sbd_devices
-        expected_watchdog_timeout = max(SBDTimeout.get_sbd_watchdog_timeout_expected(), instance.sbd_watchdog_timeout)
+        expected_watchdog_timeout = max(SBDTimeout.get_sbd_watchdog_timeout_expected(corosync_cfg), instance.sbd_watchdog_timeout)
         if instance.sbd_devices:
             watchdog_from_disk = SBDTimeout.get_sbd_watchdog_timeout_from_disk(
                 storage_utils.pick_backstore_device(instance.sbd_devices)
@@ -526,7 +532,7 @@ class SBDTimeout(object):
         return expected_watchdog_timeout, expected_msgwait
 
     @classmethod
-    def get_sbd_watchdog_timeout_expected(cls, diskless: bool = False) -> int:
+    def get_sbd_watchdog_timeout_expected(cls, corosync_cfg: corosync.CorosyncConfig, diskless: bool = False) -> int:
         """
         Get the expected:
         - watchdog timeout for disk-based sbd
@@ -539,7 +545,7 @@ class SBDTimeout(object):
         args.quiet = True
         context = bootstrap.GlobalVariables(args)
         context.load_profiles()
-        return cls(diskless, True, context).sbd_watchdog_timeout
+        return cls(diskless, True, corosync_cfg, context).sbd_watchdog_timeout
 
     def get_fencing_timeout_expected(self) -> int:
         """
@@ -560,8 +566,8 @@ class SBDTimeout(object):
         return value
 
     @classmethod
-    def get_fencing_timeout(cls) -> int:
-        cls_inst = cls(False, True, None)
+    def get_fencing_timeout(cls, corosync_cfg: corosync.CorosyncConfig) -> int:
+        cls_inst = cls(False, True, corosync_cfg)
         cls_inst._load_configurations_from_runtime()
         return cls_inst.get_fencing_timeout_expected()
 
@@ -637,7 +643,11 @@ class SBDTimeout(object):
         return True
 
     @staticmethod
-    def get_timeout_minimum_value(timeout_type: str, diskless: bool = False) -> int:
+    def get_timeout_minimum_value(
+            timeout_type: str,
+            corosync_cfg: corosync.CorosyncConfig,
+            diskless: bool = False,
+    ) -> int:
         match timeout_type:
             case "allocate":
                 return 2
@@ -646,9 +656,9 @@ class SBDTimeout(object):
             case "crashdump-watchdog":
                 return 1
             case "watchdog":
-                return SBDTimeout.get_sbd_watchdog_timeout_expected(diskless=diskless)
+                return SBDTimeout.get_sbd_watchdog_timeout_expected(corosync_cfg, diskless=diskless)
             case "msgwait":
-                return 2 * SBDTimeout.get_sbd_watchdog_timeout_expected()
+                return 2 * SBDTimeout.get_sbd_watchdog_timeout_expected(corosync_cfg)
             case _:
                 raise ValueError(f"Unknown timeout type: {timeout_type}")
 
@@ -717,7 +727,8 @@ class IssueIndexFilter(logging.Filter):
 
 class SBDConfigChecker:
 
-    def __init__(self, quiet=False, fix=False):
+    def __init__(self, corosync_cfg: corosync.CorosyncConfig, quiet=False, fix=False):
+        self.corosync_cfg = corosync_cfg
         self.quiet = quiet
         self.fix = fix
         # set by check_and_fix when a failed check has a fix method
@@ -731,6 +742,7 @@ class SBDConfigChecker:
         self.sbd_timeout = SBDTimeout(
             diskless_sbd=False, # this will be overwritten by _load_configurations_from_runtime
             quiet=quiet,
+            corosync_cfg=corosync_cfg,
         )
 
     @staticmethod
@@ -1108,7 +1120,7 @@ class SBDConfigChecker:
         For disk-based SBD, check if the sbd msgwait and watchdog timeout are below expected values
         """
         if self.sbd_timeout.disk_based:
-            self.sbd_watchdog_timeout_expected, self.sbd_msgwait_expected = SBDTimeout.get_sbd_metadata_expected()
+            self.sbd_watchdog_timeout_expected, self.sbd_msgwait_expected = SBDTimeout.get_sbd_metadata_expected(self.corosync_cfg)
             if self.sbd_timeout.sbd_watchdog_timeout < self.sbd_watchdog_timeout_expected:
                 self.sbd_timeout.logger.error(
                     "It's required that SBD watchdog timeout(now %d) >= %d",
@@ -1125,7 +1137,7 @@ class SBDConfigChecker:
 
     def _fix_sbd_disk_metadata(self) -> None:
         if self.sbd_msgwait_expected is None or self.sbd_watchdog_timeout_expected is None:
-            self.sbd_watchdog_timeout_expected, self.sbd_msgwait_expected = SBDTimeout.get_sbd_metadata_expected()
+            self.sbd_watchdog_timeout_expected, self.sbd_msgwait_expected = SBDTimeout.get_sbd_metadata_expected(self.corosync_cfg)
         logger.info("Adjusting sbd msgwait to %d, watchdog timeout to %d", self.sbd_msgwait_expected, self.sbd_watchdog_timeout_expected)
         force_flag = "-F " if options.force else ""
         cmd = f"crm {force_flag}sbd configure msgwait-timeout={self.sbd_msgwait_expected} watchdog-timeout={self.sbd_watchdog_timeout_expected}"
@@ -1136,7 +1148,7 @@ class SBDConfigChecker:
         For diskless SBD, check if SBD_WATCHDOG_TIMEOUT is below expected value
         """
         if not self.sbd_timeout.disk_based:
-            self.sbd_watchdog_timeout_expected = SBDTimeout.get_sbd_watchdog_timeout_expected(diskless=True)
+            self.sbd_watchdog_timeout_expected = SBDTimeout.get_sbd_watchdog_timeout_expected(self.corosync_cfg, diskless=True)
             if self.sbd_timeout.sbd_watchdog_timeout < self.sbd_watchdog_timeout_expected:
                 self.sbd_timeout.logger.error(
                     "It's required that SBD_WATCHDOG_TIMEOUT(now %d) >= %d",
@@ -1598,7 +1610,13 @@ class SBDManager:
         if not self.bootstrap_context or not self.overwrite_sysconfig:
             return
         if not self.timeout_dict:
-            timeout_inst = SBDTimeout(self.diskless_sbd, False, self.bootstrap_context, sbd_devices=self.device_list_to_init)
+            timeout_inst = SBDTimeout(
+                self.diskless_sbd,
+                False,
+                corosync.CorosyncConfig.load(),
+                self.bootstrap_context,
+                sbd_devices=self.device_list_to_init,
+            )
             self.timeout_dict["watchdog"] = timeout_inst.sbd_watchdog_timeout
             if self.diskless_sbd:
                 self.update_dict["SBD_WATCHDOG_TIMEOUT"] = str(timeout_inst.sbd_watchdog_timeout)
@@ -1683,8 +1701,7 @@ class SBDManager:
         Give warning when configuring diskless sbd
         """
         if SBDUtils.is_using_diskless_sbd():
-            vote_dict = utils.get_quorum_votes_dict()
-            expected_vote = int(vote_dict.get('Expected', 0))
+            expected_vote = corosync.query_quorum_info().expected_votes
             if expected_vote < SBDManager.DISKLESS_SBD_MIN_EXPECTED_VOTE:
                 logger.warning('%s', SBDManager.DISKLESS_SBD_WARNING)
 
@@ -1818,7 +1835,7 @@ class SBDManager:
                 if restart_cluster_first:
                     bootstrap.restart_cluster()
 
-                bootstrap.adjust_properties()
+                bootstrap.adjust_properties(corosync.CorosyncConfig.load())
 
                 # In other cases, it is better to restart the cluster
                 # after modifying SBD-related configurations.
