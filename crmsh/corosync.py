@@ -348,6 +348,22 @@ def _canonical_addr(addr: str) -> typing.Union[ipaddress.IPv4Address, ipaddress.
         return addr
 
 
+COROSYNC_KNOWN_SEC_NAMES_WITH_LIST = {("totem", "interface"), ("nodelist", "node")}
+
+
+def transform_dom_with_list_schema(dom: dict) -> None:
+    """Ensure every multi-value section is populated as a list if existing."""
+    query = corosync_config_format.DomQuery(dom)
+    for item in COROSYNC_KNOWN_SEC_NAMES_WITH_LIST:
+        try:
+            parent = query.get(item[:-1])
+            node = parent[item[-1]]
+            if not isinstance(node, list):
+                parent[item[-1]] = [node]
+        except KeyError:
+            pass
+
+
 def _get_runtime_config_value(key: str) -> typing.Optional[str]:
     """
     Get corosync configuration value from corosync-cmapctl or corosync.conf.
@@ -357,7 +373,10 @@ def _get_runtime_config_value(key: str) -> typing.Optional[str]:
         res = re.search(r'{}\s+.*=\s+(.*)'.format(re.escape(key)), out)
         return res.group(1) if res else None
     except ValueError:
-        return ConfParser().get(key)
+        try:
+            return corosync_config_format.DomQuery(CorosyncConfig.load().dom).get(key)
+        except (KeyError, IndexError):
+            return None
 
 
 def token_and_consensus_timeout() -> int:
@@ -374,7 +393,7 @@ def token_and_consensus_timeout() -> int:
 
 
 def get_all_paths():
-    return ConfParser().dom_query().enumerate_all_paths()
+    return corosync_config_format.DomQuery(CorosyncConfig.load().dom).enumerate_all_paths()
 
 
 def is_valid_corosync_conf(config_file=None) -> bool:
@@ -382,146 +401,13 @@ def is_valid_corosync_conf(config_file=None) -> bool:
     Check if corosync.conf is valid
     """
     try:
-        ConfParser(config_file=config_file)
+        CorosyncConfig.load(config_file)
         corosync_verify_cmd = f"corosync -c {config_file} -t" if config_file else "corosync -t"
         sh.cluster_shell().get_stdout_or_raise_error(corosync_verify_cmd)
     except ValueError as e:
         logger.error("Invalid %s: %s", config_file or conf(), e)
         return False
     return True
-
-
-class ConfParser(object):
-    """
-    Class to parse config file which format like corosync.conf
-    """
-    COROSYNC_KNOWN_SEC_NAMES_WITH_LIST = {("totem", "interface"), ("nodelist", "node")}
-
-    def __init__(self, config_file=None, config_data=None):
-        self._config_file = config_file
-        if config_data is not None:
-            self._dom = corosync_config_format.DomParser(StringIO(config_data)).dom()
-        else:
-            if config_file:
-                self._config_file = config_file
-            else:
-                self._config_file = conf()
-            try:
-                with open(self._config_file, 'r', encoding='utf-8') as f:
-                    self._dom = corosync_config_format.DomParser(f).dom()
-            except (OSError, corosync_config_format.ParserException) as e:
-                raise ValueError(str(e)) from None
-
-        self._dom_query = corosync_config_format.DomQuery(self._dom)
-
-    def dom_query(self):
-        return self._dom_query
-
-    def save(self, config_file=None, file_mode=0o644):
-        """save the config to config file"""
-        if not config_file:
-            config_file = self._config_file
-        with utils.open_atomic(config_file, 'w', fsync=True, encoding='utf-8') as f:
-            corosync_config_format.DomSerializer(self._dom, f)
-            os.fchmod(f.fileno(), file_mode)
-
-    def get(self, path, index=0):
-        """
-        Gets the value for the path
-
-        path: config path
-        index: known index in section
-        """
-        try:
-            return self._dom_query.get(path, index)
-        except (KeyError, IndexError):
-            return None
-
-    def get_all(self, path):
-        """
-        Returns all values matching path
-        """
-        try:
-            return self._dom_query.get_all(path)
-        except KeyError:
-            return list()
-
-    def remove(self, path, index=0):
-        try:
-            self._dom_query.remove(path, index)
-        except (KeyError, IndexError):
-            raise ValueError("Cannot find value on path \"{}:{}\"".format(path, index)) from None
-
-    def _raw_set(self, path, value, index):
-        self._raw_set_dom(self._dom, path, value, index)
-
-    @classmethod
-    def _raw_set_dom(cls, dom, path, value, index):
-        path = path.split('.')
-        node = dom
-        path_stack = tuple()
-        for key in path[:-1]:
-            path_stack = (*path_stack, key)
-            if key not in node:
-                new_node = dict()
-                node[key] = new_node
-                node = new_node
-            else:
-                match node[key]:
-                    case dict(_) as next_node:
-                        if index > 0 and path_stack in cls.COROSYNC_KNOWN_SEC_NAMES_WITH_LIST:
-                            if index == 1:
-                                new_node = dict()
-                                node[key] = [next_node, new_node]
-                                node = new_node
-                            else:
-                                raise IndexError(f'index out of range: {index}')
-                        else:
-                            node = next_node
-                    case list(_) as li:
-                        if index > len(li):
-                            raise IndexError(f'index out of range: {index}')
-                        elif index == len(li):
-                            new_node = dict()
-                            li.append(new_node)
-                            node = new_node
-                        else:
-                            node = li[index]
-        key = path[-1]
-        if key not in node:
-            node[key] = value
-        else:
-            match node[key]:
-                case list(_) as li:
-                    if index > len(li):
-                        raise IndexError(f'index out of range: {index}')
-                    elif index == len(li):
-                        li.append(value)
-                    else:
-                        li[index] = value
-                case _:
-                    node[key] = value
-
-    def set(self, path, value, index=0):
-        try:
-            self._raw_set(path, value, index)
-        except KeyError:
-            raise ValueError("Invalid path \"{}\"".format(path)) from None
-        except IndexError:
-            raise ValueError(f'Index {index} out of range at path "{path}"') from None
-
-    @classmethod
-    def transform_dom_with_list_schema(cls, dom):
-        # ensure every multi-value section is populated as a list if existing
-        query = corosync_config_format.DomQuery(dom)
-        for item in cls.COROSYNC_KNOWN_SEC_NAMES_WITH_LIST:
-            try:
-                parent = query.get(item[:-1])
-                node = parent[item[-1]]
-                if not isinstance(node, list):
-                    parent[item[-1]] = [node]
-            except KeyError:
-                pass
 
 
 @dataclasses.dataclass
@@ -773,7 +659,7 @@ class CorosyncConfig:
     and exposes NodeManager (`nodes`) and LinkManager (`links`).
     """
     def __init__(self, dom: dict, path: typing.Optional[str]):
-        ConfParser.transform_dom_with_list_schema(dom)
+        transform_dom_with_list_schema(dom)
         self._dom = dom
         self._path = path or conf()
         self.nodes = NodeManager(self)
@@ -819,15 +705,15 @@ class CorosyncConfig:
 
     @transport.setter
     def transport(self, value: str) -> None:
-        self._set_raw('totem.transport', value)
+        self._dom.setdefault('totem', {})['transport'] = value
 
     @property
     def ip_version(self) -> typing.Optional[str]:
-        return self._get_raw('totem.ip_version')
+        return (self._dom.get('totem') or {}).get('ip_version')
 
     @ip_version.setter
     def ip_version(self, value: str) -> None:
-        self._set_raw('totem.ip_version', value)
+        self._dom.setdefault('totem', {})['ip_version'] = value
 
     @property
     def is_ipv6(self) -> bool:
@@ -835,19 +721,26 @@ class CorosyncConfig:
 
     @property
     def cluster_name(self) -> typing.Optional[str]:
-        return self._get_raw('totem.cluster_name')
+        return (self._dom.get('totem') or {}).get('cluster_name')
 
     @cluster_name.setter
     def cluster_name(self, value: str) -> None:
-        self._set_raw('totem.cluster_name', value)
+        self._dom.setdefault('totem', {})['cluster_name'] = value
 
     @property
     def logfile(self) -> typing.Optional[str]:
-        return self._get_raw('logging.logfile')
+        return (self._dom.get('logging') or {}).get('logfile')
 
     @property
     def qdevice_host(self) -> typing.Optional[str]:
-        return self._get_raw('quorum.device.net.host')
+        quorum = self._dom.get('quorum')
+        if isinstance(quorum, dict):
+            device = quorum.get('device')
+            if isinstance(device, dict):
+                net = device.get('net')
+                if isinstance(net, dict):
+                    return net.get('host')
+        return None
 
     def set_totem_option(self, key: str, value: typing.Any) -> None:
         if not key or '.' in key or key == 'interface':
@@ -895,11 +788,13 @@ class CorosyncConfig:
 
     @property
     def two_node(self) -> bool:
-        return str(self._get_raw('quorum.two_node')) == '1'
+        return str((self._dom.get('quorum') or {}).get('two_node')) == '1'
 
     @two_node.setter
     def two_node(self, enabled: bool) -> None:
-        self._set_raw('quorum.two_node', 1 if enabled else 0)
+        if not isinstance(self._dom.get('quorum'), dict):
+            self._dom['quorum'] = {}
+        self._dom['quorum']['two_node'] = 1 if enabled else 0
 
     def sync_two_node(self, expected_votes: typing.Optional[int] = None) -> bool:
         """
@@ -923,7 +818,7 @@ class CorosyncConfig:
             if expected_votes is not None:
                 need_two_node = expected_votes == 2
             else:
-                raw_expected = self._get_raw('quorum.expected_votes')
+                raw_expected = (self._dom.get('quorum') or {}).get('expected_votes')
                 if raw_expected is not None:
                     need_two_node = str(raw_expected) == '2'
                 else:
@@ -946,20 +841,6 @@ class CorosyncConfig:
             if nic and nic not in corosync_nics:
                 corosync_nics.append(nic)
         return corosync_nics
-
-    def _get_raw(self, path: str, index: int = 0) -> typing.Any:
-        try:
-            return corosync_config_format.DomQuery(self._dom).get(path, index)
-        except (KeyError, IndexError):
-            return None
-
-    def _set_raw(self, path: str, value: typing.Any, index: int = 0) -> None:
-        try:
-            ConfParser._raw_set_dom(self._dom, path, value, index)
-        except KeyError:
-            raise ValueError("Invalid path \"{}\"".format(path)) from None
-        except IndexError:
-            raise ValueError(f'Index {index} out of range at path "{path}"') from None
 
     def _nodelist(self, create: bool = False) -> list[dict]:
         try:

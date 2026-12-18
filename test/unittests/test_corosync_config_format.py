@@ -330,3 +330,34 @@ logging {
         buf = StringIO()
         DomSerializer(dom, buf)
         self.assertEqual(data, buf.getvalue())
+
+
+class TestDomQuerySet(TestCase):
+    def setUp(self) -> None:
+        self.dom = {}
+        self.query = DomQuery(self.dom)
+
+    def test_set_scalar_should_ignore_index(self):
+        self.query.set('scalar.scalar', 'foo', 0)
+        self.assertDictEqual({'scalar': {'scalar': 'foo'}}, self.dom)
+        self.query.set('scalar.scalar', 'bar', 1)
+        self.assertDictEqual({'scalar': {'scalar': 'bar'}}, self.dom)
+
+    def test_set_vector(self):
+        self.dom = {'vector': []}
+        self.query = DomQuery(self.dom)
+        self.query.set('vector.scalar', 'foo', 0)
+        self.assertDictEqual({'vector': [{'scalar': 'foo'}]}, self.dom)
+        self.query.set('vector.scalar', 'bar', 1)
+        self.assertDictEqual({'vector': [{'scalar': 'foo'}, {'scalar': 'bar'}]}, self.dom)
+        with self.assertRaises(IndexError):
+            self.query.set('vector.scalar', 'bar', 3)
+
+    def test_set_predefined_vector(self):
+        list_sections = {('totem', 'interface')}
+        self.query.set('totem.interface.foo', 0, 0, list_sections=list_sections)
+        self.assertDictEqual({'totem': {'interface': {'foo': 0}}}, self.dom)
+        self.query.set('totem.interface.foo', 0, 1, list_sections=list_sections)
+        self.assertDictEqual({'totem': {'interface': [{'foo': 0}, {'foo': 0}]}}, self.dom)
+        with self.assertRaises(IndexError):
+            self.query.set('totem.interface.foo', 0, 3, list_sections=list_sections)

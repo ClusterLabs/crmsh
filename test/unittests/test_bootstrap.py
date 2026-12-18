@@ -41,9 +41,9 @@ def test_profiles_cannot_override_secauth(tmp_path, caplog):
             mock.patch.object(bootstrap.corosync, "conf", return_value=str(config_file)):
         bootstrap.adjust_corosync_parameters_according_to_profiles()
 
-    config = bootstrap.corosync.ConfParser(config_file=str(config_file))
-    assert config.get("totem.secauth") == "on"
-    assert config.get("totem.token") == "5000"
+    config = bootstrap.corosync.CorosyncConfig.load(str(config_file))
+    assert config.dom["totem"]["secauth"] == "on"
+    assert config.dom["totem"]["token"] == "5000"
     assert "Ignoring profile setting corosync.totem.secauth: off: secauth is required" in caplog.text
 
 
@@ -56,8 +56,8 @@ def test_profiles_secauth_on_allowed(tmp_path, caplog):
             mock.patch.object(bootstrap.corosync, "conf", return_value=str(config_file)):
         bootstrap.adjust_corosync_parameters_according_to_profiles()
 
-    config = bootstrap.corosync.ConfParser(config_file=str(config_file))
-    assert config.get("totem.secauth") == "on"
+    config = bootstrap.corosync.CorosyncConfig.load(str(config_file))
+    assert config.dom["totem"]["secauth"] == "on"
     assert "Ignoring profile setting" not in caplog.text
 
 
@@ -70,9 +70,9 @@ def test_profiles_cannot_disable_crypto_hash(tmp_path, caplog):
             mock.patch.object(bootstrap.corosync, "conf", return_value=str(config_file)):
         bootstrap.adjust_corosync_parameters_according_to_profiles()
 
-    config = bootstrap.corosync.ConfParser(config_file=str(config_file))
-    assert config.get("totem.crypto_hash") is None
-    assert config.get("totem.token") == "5000"
+    config = bootstrap.corosync.CorosyncConfig.load(str(config_file))
+    assert "crypto_hash" not in config.dom["totem"]
+    assert config.dom["totem"]["token"] == "5000"
     assert "Ignoring profile setting corosync.totem.crypto_hash: none: message authentication is required" in caplog.text
 
 
@@ -85,8 +85,8 @@ def test_profiles_valid_crypto_hash_allowed(tmp_path, caplog):
             mock.patch.object(bootstrap.corosync, "conf", return_value=str(config_file)):
         bootstrap.adjust_corosync_parameters_according_to_profiles()
 
-    config = bootstrap.corosync.ConfParser(config_file=str(config_file))
-    assert config.get("totem.crypto_hash") == "sha256"
+    config = bootstrap.corosync.CorosyncConfig.load(str(config_file))
+    assert config.dom["totem"]["crypto_hash"] == "sha256"
     assert "Ignoring profile setting" not in caplog.text
 
 

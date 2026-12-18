@@ -37,6 +37,7 @@ from . import utils, network_utils
 from . import xmlutil
 from . import cibconfig
 from . import corosync
+from . import corosync_config_format
 from . import tmpfiles
 from . import lock
 from . import userdir
@@ -1305,7 +1306,8 @@ def adjust_corosync_parameters_according_to_profiles():
     """
     if not _global_variables.profiles_dict:
         return
-    parser = corosync.ConfParser()
+    cfg = corosync.CorosyncConfig.load()
+    dom_query = corosync_config_format.DomQuery(cfg.dom)
     changed = False
     for k, v in _global_variables.profiles_dict.items():
         # Format like: corosync.totem.token: 5000
@@ -1314,10 +1316,12 @@ def adjust_corosync_parameters_according_to_profiles():
         elif k == "corosync.totem.crypto_hash" and v == "none":
             logger.warning("Ignoring profile setting %s: %s: message authentication is required", k, v)
         elif k.startswith("corosync."):
-            parser.set('.'.join(k.split('.')[1:]), v)
+            dom_query.set(
+                k.split('.')[1:], v, list_sections=corosync.COROSYNC_KNOWN_SEC_NAMES_WITH_LIST
+            )
             changed = True
     if changed:
-        parser.save()
+        cfg.save()
 
 
 def get_address_list() -> typing.List[str]:

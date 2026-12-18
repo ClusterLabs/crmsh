@@ -15,6 +15,7 @@ from . import command, sh, parallax, iproute2
 from . import completers
 from . import utils, network_utils
 from . import corosync
+from . import corosync_config_format
 from . import qdevice
 from .prun import prun
 from .service_manager import ServiceManager
@@ -396,7 +397,12 @@ class Corosync(command.UI):
     @command.completers(completers.call(corosync.get_all_paths))
     def do_get(self, context, path):
         """Get a corosync configuration value"""
-        for v in corosync.ConfParser().get_all(path):
+        cfg = corosync.CorosyncConfig.load()
+        try:
+            values = corosync_config_format.DomQuery(cfg.dom).get_all(path)
+        except KeyError:
+            values = []
+        for v in values:
             print(v)
 
     @command.skill_level('administrator')
@@ -406,9 +412,16 @@ class Corosync(command.UI):
         corosync_conf_file = corosync.conf()
         with utils.create_tempfile(dir=os.path.dirname(corosync_conf_file)) as temp_file:
             shutil.copyfile(corosync_conf_file, temp_file)
-            parser = corosync.ConfParser(config_file=temp_file)
-            parser.set(path, value, index=index)
-            parser.save()
+            cfg = corosync.CorosyncConfig.load(temp_file)
+            try:
+                corosync_config_format.DomQuery(cfg.dom).set(
+                    path, value, index=index, list_sections=corosync.COROSYNC_KNOWN_SEC_NAMES_WITH_LIST
+                )
+            except KeyError:
+                raise ValueError(f'Invalid path "{path}"') from None
+            except IndexError:
+                raise ValueError(f'Index {index} out of range at path "{path}"') from None
+            cfg.save()
             if corosync.is_valid_corosync_conf(temp_file):
                 os.rename(temp_file, corosync_conf_file)
                 self._note_for_push()

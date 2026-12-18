@@ -272,14 +272,14 @@ def test_token_and_consensus_timeout(mock_get_value):
     assert corosync.token_and_consensus_timeout() == 22
 
 
-@mock.patch('crmsh.corosync.ConfParser')
+@mock.patch('crmsh.corosync.CorosyncConfig.load')
 @mock.patch('crmsh.sh.ClusterShell.get_stdout_or_raise_error')
-def test_get_runtime_config_value_raise(mock_run, mock_parser):
+def test_get_runtime_config_value_raise(mock_run, mock_load):
     mock_run.side_effect = ValueError
-    mock_parser.return_value.get.return_value = None
+    mock_load.return_value = corosync.CorosyncConfig({}, None)
     assert corosync._get_runtime_config_value("xxx") is None
     mock_run.assert_called_once_with("corosync-cmapctl runtime.config.xxx")
-    mock_parser.return_value.get.assert_called_once_with("xxx")
+    mock_load.assert_called_once_with()
 
 
 @mock.patch('crmsh.sh.ClusterShell.get_stdout_or_raise_error')
@@ -287,34 +287,6 @@ def test_get_runtime_config_value(mock_run):
     mock_run.return_value = "totem.token = 10000"
     assert corosync._get_runtime_config_value("totem.token") == "10000"
     mock_run.assert_called_once_with("corosync-cmapctl runtime.config.totem.token")
-
-
-class TestConfigParserSet(unittest.TestCase):
-    def setUp(self) -> None:
-        self.inst = corosync.ConfParser(config_data='')
-
-    def test_set_scalar_should_ignore_index(self):
-        self.inst._raw_set('scalar.scalar', 'foo', 0)
-        self.assertDictEqual({'scalar': {'scalar': 'foo'}}, self.inst._dom)
-        self.inst._raw_set('scalar.scalar', 'bar', 1)
-        self.assertDictEqual({'scalar': {'scalar': 'bar'}}, self.inst._dom)
-
-    def test_set_vector(self):
-        self.inst._dom = {'vector': []}
-        self.inst._raw_set('vector.scalar', 'foo', 0)
-        self.assertDictEqual({'vector': [{'scalar': 'foo'}]}, self.inst._dom)
-        self.inst._raw_set('vector.scalar', 'bar', 1)
-        self.assertDictEqual({'vector': [{'scalar': 'foo'}, {'scalar': 'bar'}]}, self.inst._dom)
-        with self.assertRaises(IndexError):
-            self.inst._raw_set('vector.scalar', 'bar', 3)
-
-    def test_set_predefined_vector(self):
-        self.inst._raw_set('totem.interface.foo', 0, 0)
-        self.assertDictEqual({'totem': {'interface': {'foo': 0}}}, self.inst._dom)
-        self.inst._raw_set('totem.interface.foo', 0, 1)
-        self.assertDictEqual({'totem': {'interface': [{'foo': 0}, {'foo': 0}]}}, self.inst._dom)
-        with self.assertRaises(IndexError):
-            self.inst._raw_set('totem.interface.foo', 0, 3)
 
 
 class TestLinkLoadOptions(unittest.TestCase):
@@ -1051,8 +1023,8 @@ def test_local_interfaces(mock_this_node, mock_get_nic):
 
 
 def test_corosync_conf_template_secauth():
-    inst = corosync.ConfParser(config_data=corosync.COROSYNC_CONF_TEMPLATE)
-    assert inst.get("totem.secauth") == "on"
+    cfg = corosync.CorosyncConfig.from_template()
+    assert cfg.dom["totem"]["secauth"] == "on"
 
 
 def test_corosync_config_two_node_property():
