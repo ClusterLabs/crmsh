@@ -352,48 +352,52 @@ class TestSBD(unittest.TestCase):
             res = self.sbd_instance_diskbased._configure_show(["xxx1", "xxx2"])
         self.assertEqual(str(e.exception), f"Unknown argument: xxx2")
 
+    @mock.patch('crmsh.corosync.CorosyncConfig.load')
     @mock.patch('crmsh.sbd.SBDConfigChecker')
-    def test_configure_show_disk_metadata(self, mock_sbd_timeout_checker):
+    def test_configure_show_disk_metadata(self, mock_sbd_timeout_checker, mock_cfg_load):
         mock_sbd_timeout_checker_instance = mock.Mock()
         mock_sbd_timeout_checker.return_value = mock_sbd_timeout_checker_instance
         mock_sbd_timeout_checker_instance.check_and_fix = mock.Mock()
         self.sbd_instance_diskbased._show_disk_metadata = mock.Mock()
         self.sbd_instance_diskbased._configure_show(["show", "disk_metadata"])
         self.sbd_instance_diskbased._show_disk_metadata.assert_called_once()
-        mock_sbd_timeout_checker.assert_called_once_with()
+        mock_sbd_timeout_checker.assert_called_once_with(mock_cfg_load.return_value)
         mock_sbd_timeout_checker_instance.check_and_fix.assert_called_once()
 
+    @mock.patch('crmsh.corosync.CorosyncConfig.load')
     @mock.patch('crmsh.sbd.SBDConfigChecker')
     @mock.patch('crmsh.ui_sbd.SBD._show_sysconfig')
-    def test_configure_show_sysconfig(self, mock_show_sysconfig, mock_sbd_timeout_checker):
+    def test_configure_show_sysconfig(self, mock_show_sysconfig, mock_sbd_timeout_checker, mock_cfg_load):
         mock_sbd_timeout_checker_instance = mock.Mock()
         mock_sbd_timeout_checker.return_value = mock_sbd_timeout_checker_instance
         mock_sbd_timeout_checker_instance.check_and_fix = mock.Mock()
         self.sbd_instance_diskbased._configure_show(["show", "sysconfig"])
         mock_show_sysconfig.assert_called_once()
-        mock_sbd_timeout_checker.assert_called_once_with()
+        mock_sbd_timeout_checker.assert_called_once_with(mock_cfg_load.return_value)
         mock_sbd_timeout_checker_instance.check_and_fix.assert_called_once()
 
+    @mock.patch('crmsh.corosync.CorosyncConfig.load')
     @mock.patch('crmsh.sbd.SBDConfigChecker')
-    def test_configure_show_disk_backstore(self, mock_sbd_timeout_checker):
+    def test_configure_show_disk_backstore(self, mock_sbd_timeout_checker, mock_cfg_load):
         mock_sbd_timeout_checker_instance = mock.Mock()
         mock_sbd_timeout_checker.return_value = mock_sbd_timeout_checker_instance
         mock_sbd_timeout_checker_instance.check_and_fix = mock.Mock()
         self.sbd_instance_diskbased._show_disk_backstore = mock.Mock()
         self.sbd_instance_diskbased._configure_show(["show", "disk_backstore"])
         self.sbd_instance_diskbased._show_disk_backstore.assert_called_once()
-        mock_sbd_timeout_checker.assert_called_once_with()
+        mock_sbd_timeout_checker.assert_called_once_with(mock_cfg_load.return_value)
         mock_sbd_timeout_checker_instance.check_and_fix.assert_called_once()
 
+    @mock.patch('crmsh.corosync.CorosyncConfig.load')
     @mock.patch('crmsh.sbd.SBDConfigChecker')
-    def test_configure_show_property(self, mock_sbd_timeout_checker):
+    def test_configure_show_property(self, mock_sbd_timeout_checker, mock_cfg_load):
         mock_sbd_timeout_checker_instance = mock.Mock()
         mock_sbd_timeout_checker.return_value = mock_sbd_timeout_checker_instance
         mock_sbd_timeout_checker_instance.check_and_fix = mock.Mock()
         self.sbd_instance_diskbased._show_property = mock.Mock()
         self.sbd_instance_diskbased._configure_show(["show", "property"])
         self.sbd_instance_diskbased._show_property.assert_called_once()
-        mock_sbd_timeout_checker.assert_called_once_with()
+        mock_sbd_timeout_checker.assert_called_once_with(mock_cfg_load.return_value)
         mock_sbd_timeout_checker_instance.check_and_fix.assert_called_once()
 
     def test_parse_re(self):
@@ -430,10 +434,11 @@ class TestSBD(unittest.TestCase):
         mock_logger_info.assert_called_once_with("crm sbd configure show disk_backstore")
         mock_print.assert_called_once_with("SBD servant restart interval  : 5")
 
+    @mock.patch('crmsh.corosync.CorosyncConfig.load')
     @mock.patch('crmsh.sbd.SBDConfigChecker')
     @mock.patch('crmsh.ui_sbd.SBD._show_sysconfig')
     @mock.patch('builtins.print')
-    def test_configure_show_sbd_pacemaker_enabled(self, mock_print, mock_show_sysconfig, mock_sbd_timeout_checker):
+    def test_configure_show_sbd_pacemaker_enabled(self, mock_print, mock_show_sysconfig, mock_sbd_timeout_checker, mock_cfg_load):
         self.sbd_instance_diskbased._show_disk_metadata = mock.Mock()
         self.sbd_instance_diskbased._show_disk_backstore = mock.Mock()
         self.sbd_instance_diskbased._show_property = mock.Mock()
@@ -442,11 +447,12 @@ class TestSBD(unittest.TestCase):
         self.sbd_instance_diskbased._show_disk_backstore.assert_not_called()
         self.assertEqual(mock_print.call_count, 3)
 
+    @mock.patch('crmsh.corosync.CorosyncConfig.load')
     @mock.patch('crmsh.sbd.SBDUtils.is_sbd_pacemaker_enabled', new=mock.Mock(return_value=False))
     @mock.patch('crmsh.sbd.SBDConfigChecker')
     @mock.patch('crmsh.ui_sbd.SBD._show_sysconfig')
     @mock.patch('builtins.print')
-    def test_configure_show(self, mock_print, mock_show_sysconfig, mock_sbd_timeout_checker):
+    def test_configure_show(self, mock_print, mock_show_sysconfig, mock_sbd_timeout_checker, mock_cfg_load):
         mock_sbd_timeout_checker_instance = mock.Mock()
         mock_sbd_timeout_checker.return_value = mock_sbd_timeout_checker_instance
         mock_sbd_timeout_checker_instance.check_and_fix = mock.Mock()
@@ -458,20 +464,23 @@ class TestSBD(unittest.TestCase):
         self.assertEqual(mock_print.call_count, 4)
         mock_sbd_timeout_checker_instance.check_and_fix.assert_called_once()
 
-    def test_parse_args_invalid_args(self):
+    @mock.patch('crmsh.corosync.CorosyncConfig.load')
+    def test_parse_args_invalid_args(self, mock_cfg_load):
         with self.assertRaises(ui_sbd.SBD.SyntaxError) as e:
             self.sbd_instance_diskbased._parse_args(["arg1"])
         self.assertEqual(str(e.exception), "Invalid argument: arg1")
 
-    def test_parse_args_invalid_timeout_value(self):
+    @mock.patch('crmsh.corosync.CorosyncConfig.load')
+    def test_parse_args_invalid_timeout_value(self, mock_cfg_load):
         with self.assertRaises(ui_sbd.SBD.SyntaxError) as e:
             self.sbd_instance_diskbased._parse_args(["watchdog-timeout=xxx"])
         self.assertEqual(str(e.exception), "Invalid timeout value: xxx")
 
+    @mock.patch('crmsh.corosync.CorosyncConfig.load')
     @mock.patch('crmsh.sbd.SBDTimeout.get_timeout_minimum_value')
     @mock.patch('logging.Logger.debug')
     @mock.patch('crmsh.watchdog.Watchdog.get_watchdog_device')
-    def test_parse_args(self, mock_get_watchdog_device, mock_logger_debug, mock_get_timeout_minimum_value):
+    def test_parse_args(self, mock_get_watchdog_device, mock_logger_debug, mock_get_timeout_minimum_value, mock_cfg_load):
         mock_get_timeout_minimum_value.return_value = 5
         mock_get_watchdog_device.return_value = "/dev/watchdog0"
         args = self.sbd_instance_diskbased._parse_args(["watchdog-timeout=10", "watchdog-device=/dev/watchdog0"])
@@ -577,12 +586,13 @@ class TestSBD(unittest.TestCase):
         self.sbd_instance_diskless._configure_diskless(parameter_dict)
         mock_logger_info.assert_called_once_with("No change in SBD configuration")
 
+    @mock.patch('crmsh.corosync.CorosyncConfig.load')
     @mock.patch('crmsh.sbd.SBDTimeout.get_sbd_metadata_expected')
     @mock.patch('crmsh.sbd.SBDManager')
     @mock.patch('logging.Logger.info')
     @mock.patch('crmsh.sbd.SBDUtils.handle_input_sbd_devices')
     @mock.patch('crmsh.sbd.SBDUtils.verify_sbd_device')
-    def test_device_add(self, mock_verify_sbd_device, mock_handle_input_sbd_devices, mock_logger_info, mock_SBDManager, mock_expected):
+    def test_device_add(self, mock_verify_sbd_device, mock_handle_input_sbd_devices, mock_logger_info, mock_SBDManager, mock_expected, mock_cfg_load):
         mock_expected.return_value = (0, 0)
         mock_handle_input_sbd_devices.return_value = [["/dev/sda2"], ["/dev/sda1"]]
         mock_SBDManager.return_value.init_and_deploy_sbd = mock.Mock()
@@ -596,16 +606,17 @@ class TestSBD(unittest.TestCase):
         )
         mock_logger_info.assert_called_once_with("Append devices: %s", "/dev/sda2")
 
+    @mock.patch('crmsh.corosync.CorosyncConfig.load')
     @mock.patch('crmsh.sbd.SBDTimeout.get_sbd_metadata_expected')
     @mock.patch('crmsh.sbd.SBDManager')
     @mock.patch('logging.Logger.info')
     @mock.patch('crmsh.sbd.SBDUtils.handle_input_sbd_devices')
     @mock.patch('crmsh.sbd.SBDUtils.verify_sbd_device')
-    def test_device_add_larger_timeout(self, mock_verify, mock_handle, mock_logger_info, mock_SBDManager, mock_expected):
+    def test_device_add_larger_timeout(self, mock_verify, mock_handle, mock_logger_info, mock_SBDManager, mock_expected, mock_cfg_load):
         mock_handle.return_value = [["/dev/sda2"], ["/dev/sda1"]]
         mock_expected.return_value = (62, 124)
         self.sbd_instance_diskbased._device_add(["/dev/sda2"])
-        mock_expected.assert_called_once_with(["/dev/sda1", "/dev/sda2"])
+        mock_expected.assert_called_once_with(mock_cfg_load.return_value, ["/dev/sda1", "/dev/sda2"])
         mock_SBDManager.assert_called_once_with(
             device_list_to_init=["/dev/sda1", "/dev/sda2"],
             update_dict={"SBD_DEVICE": "/dev/sda1;/dev/sda2"},

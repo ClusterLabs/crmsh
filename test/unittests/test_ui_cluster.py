@@ -42,9 +42,9 @@ class TestCluster(unittest.TestCase):
     @mock.patch('crmsh.service_manager.ServiceManager.service_is_active')
     @mock.patch('crmsh.ui_cluster.Cluster._resolve_target_nodes')
     @mock.patch('crmsh.ui_utils.parse_node_args')
-    @mock.patch('crmsh.corosync.is_qdevice_configured')
-    def test_do_start_already_started(self, mock_qdevice_configured, mock_parse_nodes, mock_resolve_nodes, mock_active, mock_info):
-        mock_qdevice_configured.return_value = False
+    @mock.patch('crmsh.corosync.CorosyncConfig.load')
+    def test_do_start_already_started(self, mock_load, mock_parse_nodes, mock_resolve_nodes, mock_active, mock_info):
+        mock_load.return_value.is_qdevice_configured.return_value = False
         context_inst = mock.Mock()
         mock_parse_nodes.return_value = ["node1", "node2"], False, False
         mock_resolve_nodes.return_value = ["node1", "node2"]
@@ -66,18 +66,18 @@ class TestCluster(unittest.TestCase):
     @mock.patch('crmsh.bootstrap.start_pacemaker')
     @mock.patch('logging.Logger.error')
     @mock.patch('logging.Logger.info')
-    @mock.patch('crmsh.corosync.is_qdevice_configured')
+    @mock.patch('crmsh.corosync.CorosyncConfig.load')
     @mock.patch('crmsh.service_manager.ServiceManager.start_service')
     @mock.patch('crmsh.service_manager.ServiceManager.service_is_active')
     @mock.patch('crmsh.ui_cluster.Cluster._resolve_target_nodes')
     @mock.patch('crmsh.ui_utils.parse_node_args')
-    def test_do_start(self, mock_parse_nodes, mock_resolve_nodes, mock_active, mock_start, mock_qdevice_configured, mock_info, mock_error, mock_start_pacemaker, mock_check_qdevice, mock_get_failed_services):
+    def test_do_start(self, mock_parse_nodes, mock_resolve_nodes, mock_active, mock_start, mock_load, mock_info, mock_error, mock_start_pacemaker, mock_check_qdevice, mock_get_failed_services):
         context_inst = mock.Mock()
         mock_start_pacemaker.return_value = ["node1"]
         mock_parse_nodes.return_value = ["node1", "node2"], False, False
         mock_resolve_nodes.return_value = ["node1", "node2"]
         mock_active.side_effect = [False, False, False, False]
-        mock_qdevice_configured.return_value = True
+        mock_load.return_value.is_qdevice_configured.return_value = True
         mock_get_failed_services.return_value = []
         mock_start.return_value = ["node1", "node2"]
 
@@ -90,7 +90,7 @@ class TestCluster(unittest.TestCase):
             mock.call("corosync-qdevice.service", remote_addr="node2")
             ])
         mock_start.assert_called_once_with("corosync-qdevice", node_list=["node1", "node2"])
-        mock_qdevice_configured.assert_called_once_with()
+        mock_load.return_value.is_qdevice_configured.assert_called_once_with()
         mock_info.assert_called_once_with("The cluster stack started on %s", "node1")
         mock_error.assert_called_once_with("The cluster stack failed to start on %s.%s", "node2", '')
 
@@ -284,17 +284,19 @@ class TestCluster(unittest.TestCase):
         for args in (("sbd", "--fix", "-F"), ("sbd", "-F", "--fix"), ("sbd", "--fix", "--force"), ("sbd", "-F")):
             with self.subTest(args=args), \
                  mock.patch.object(options, 'force', False), \
+                 mock.patch('crmsh.corosync.CorosyncConfig.load') as mock_cfg_load, \
                  mock.patch('crmsh.sbd.SBDConfigChecker') as mock_checker:
                 self.ui_cluster_inst.do_health(None, *args)
                 self.assertTrue(options.force)
-                mock_checker.assert_called_once_with(quiet="--fix" in args, fix="--fix" in args)
+                mock_checker.assert_called_once_with(mock_cfg_load.return_value, quiet="--fix" in args, fix="--fix" in args)
 
     def test_do_health_sbd_without_force(self):
         with mock.patch.object(options, 'force', False), \
+             mock.patch('crmsh.corosync.CorosyncConfig.load') as mock_cfg_load, \
              mock.patch('crmsh.sbd.SBDConfigChecker') as mock_checker:
             self.ui_cluster_inst.do_health(None, "sbd", "--fix")
             self.assertFalse(options.force)
-            mock_checker.assert_called_once_with(quiet=True, fix=True)
+            mock_checker.assert_called_once_with(mock_cfg_load.return_value, quiet=True, fix=True)
 
     def test_do_health_force_rejected_elsewhere(self):
         for args in (

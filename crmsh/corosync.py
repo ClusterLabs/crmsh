@@ -50,39 +50,6 @@ logging {
 KNET_LINK_NUM_LIMIT = 8
 
 
-def is_using_ipv6() -> bool:
-    res = get_value("totem.ip_version")
-    return res and res == "ipv6"
-
-
-def is_qdevice_configured() -> bool:
-    return get_value("quorum.device.model") == "net"
-
-
-def is_qdevice_configured_from_config(config: dict) -> bool:
-    """
-    Check if QDevice is configured from a corosync config dict.
-    """
-    quorum_config = config.get("quorum")
-    if isinstance(quorum_config, dict):
-        device_config = quorum_config.get("device")
-        return isinstance(device_config, dict) and device_config.get("model") == "net"
-    return False
-
-
-def configure_two_node(removing: bool = False, qdevice_adding: bool = False) -> None:
-    """
-    Enable or disable two_node in corosync.conf
-    """
-    expected_votes = query_quorum_info().expected_votes
-    if removing:
-        expected_votes -= 1
-    if qdevice_adding and expected_votes > 1:
-        expected_votes += 1
-    need_two_node = expected_votes == 2 and not is_qdevice_configured()
-    set_value("quorum.two_node", 1 if need_two_node else 0)
-
-
 def conf():
     return os.environ.get('COROSYNC_MAIN_CONFIG_FILE', '/etc/corosync/corosync.conf')
 
@@ -158,7 +125,7 @@ def query_qdevice_status():
     """
     Query qdevice status
     """
-    if not is_qdevice_configured():
+    if not CorosyncConfig.load().is_qdevice_configured():
         raise ValueError("QDevice/QNetd not configured!")
     cmd = "corosync-qdevice-tool -sv"
     out = sh.cluster_shell().get_stdout_or_raise_error(cmd)
@@ -169,12 +136,13 @@ def query_qnetd_status():
     """
     Query qnetd status
     """
-    if not is_qdevice_configured():
+    cfg = CorosyncConfig.load()
+    if not cfg.is_qdevice_configured():
         raise ValueError("QDevice/QNetd not configured!")
-    cluster_name = get_value('totem.cluster_name')
+    cluster_name = cfg.cluster_name
     if not cluster_name:
         raise ValueError("cluster_name not configured!")
-    qnetd_addr = get_value('quorum.device.net.host')
+    qnetd_addr = cfg.qdevice_host
     if not qnetd_addr:
         raise ValueError("host for qnetd not configured!")
 
@@ -337,71 +305,6 @@ def diff_configuration(nodes, checksum=False):
         utils.remote_diff(local_path, nodes)
 
 
-def get_value(path, index: int = 0):
-    return ConfParser.get_value(path, index)
-
-
-def get_values(path):
-    return ConfParser.get_values(path)
-
-
-def _get_local_node_ring_addresses() -> list[str]:
-    """
-    Get configured ring[0-7]_addr entries for local node from corosync.conf.
-    Matches node by utils.this_node() or local IP in ring address.
-    """
-    try:
-        cfg = CorosyncConfig.load()
-    except Exception:
-        return []
-
-    this_node = utils.this_node()
-    target_node = cfg.nodes.get(name=this_node)
-
-    # Fallback: match by local IP in any ring[0-7]_addr
-    if not target_node:
-        for node in cfg.nodes.list():
-            for val in node.addrs.values():
-                try:
-                    if network_utils.InterfacesInfo.ip_in_local(val):
-                        target_node = node
-                        break
-                except Exception:
-                    pass
-            if target_node:
-                break
-
-    if not target_node:
-        return []
-
-    return [target_node.addrs[i] for i in sorted(target_node.addrs)]
-
-
-def get_corosync_interfaces() -> list[str]:
-    """
-    Get unique NIC names configured for Corosync on this node.
-    """
-    ring_addrs = _get_local_node_ring_addresses()
-    if not ring_addrs:
-        return []
-
-    corosync_nics = []
-    for addr in ring_addrs:
-        nic = None
-        try:
-            nic = network_utils.get_nic_by_subnet_of_addr(addr)
-        except Exception:
-            pass
-        if nic and nic not in corosync_nics:
-            corosync_nics.append(nic)
-
-    return corosync_nics
-
-
-def set_value(path, value, index: int = 0):
-    ConfParser.set_value(path, value, index)
-
-
 class CorosyncConfigError(Exception):
     pass
 
@@ -447,8 +350,7 @@ def get_corosync_value(key, cmapctl_prefix="runtime.config"):
         res = re.search(r'{}\s+.*=\s+(.*)'.format(key), out)
         return res.group(1) if res else None
     except ValueError:
-        out = get_value(key)
-        return out
+        return ConfParser().get(key)
 
 
 def get_corosync_value_dict():
@@ -659,19 +561,6 @@ class ConfParser(object):
                     parent[item[-1]] = [node]
             except KeyError:
                 pass
-
-
-def load_config_file(path=None):
-    if not path:
-        path = conf()
-    try:
-        with open(path, 'r', encoding='utf-8') as f:
-            dom = corosync_config_format.DomParser(f).dom()
-            ConfParser.transform_dom_with_list_schema(dom)
-            return dom
-    except (OSError, corosync_config_format.ParserException) as e:
-        raise ValueError(str(e)) from None
-
 
 
 @dataclasses.dataclass
@@ -937,7 +826,12 @@ class CorosyncConfig:
     def load(cls, path: typing.Optional[str] = None) -> "CorosyncConfig":
         if not path:
             path = conf()
-        return cls(load_config_file(path), path)
+        try:
+            with open(path, 'r', encoding='utf-8') as f:
+                dom = corosync_config_format.DomParser(f).dom()
+        except (OSError, corosync_config_format.ParserException) as e:
+            raise ValueError(str(e)) from None
+        return cls(dom, path)
 
     @classmethod
     def from_string(cls, data: str) -> "CorosyncConfig":
@@ -975,6 +869,10 @@ class CorosyncConfig:
         self._set_raw('totem.ip_version', value)
 
     @property
+    def is_ipv6(self) -> bool:
+        return self.ip_version == "ipv6"
+
+    @property
     def cluster_name(self) -> typing.Optional[str]:
         return self._get_raw('totem.cluster_name')
 
@@ -982,13 +880,57 @@ class CorosyncConfig:
     def cluster_name(self, value: str) -> None:
         self._set_raw('totem.cluster_name', value)
 
+    @property
+    def logfile(self) -> typing.Optional[str]:
+        return self._get_raw('logging.logfile')
+
+    @property
+    def qdevice_host(self) -> typing.Optional[str]:
+        return self._get_raw('quorum.device.net.host')
+
     def set_totem_option(self, key: str, value: typing.Any) -> None:
         if not key or '.' in key or key == 'interface':
             raise ValueError(f'Invalid totem option: {key}')
         self._dom.setdefault('totem', {})[key] = value
 
     def is_qdevice_configured(self) -> bool:
-        return is_qdevice_configured_from_config(self._dom)
+        quorum_config = self._dom.get("quorum")
+        if isinstance(quorum_config, dict):
+            device_config = quorum_config.get("device")
+            return isinstance(device_config, dict) and device_config.get("model") == "net"
+        return False
+
+    def configure_qdevice(
+        self,
+        *,
+        host: str,
+        port: int | str,
+        algorithm: str,
+        tie_breaker: str,
+        tls: str,
+        votes: typing.Optional[int] = None,
+        heuristics: typing.Optional[dict[str, typing.Any]] = None,
+    ) -> None:
+        device_config: dict[str, typing.Any] = {
+            "model": "net",
+            "net": {
+                "tls": tls,
+                "host": host,
+                "port": port,
+                "algorithm": algorithm,
+                "tie_breaker": tie_breaker,
+            },
+        }
+        if votes is not None:
+            device_config["votes"] = votes
+        if heuristics is not None:
+            device_config["heuristics"] = dict(heuristics)
+        self._dom.setdefault("quorum", {})["device"] = device_config
+
+    def remove_qdevice(self) -> None:
+        quorum_config = self._dom.get("quorum")
+        if isinstance(quorum_config, dict):
+            quorum_config.pop("device", None)
 
     @property
     def two_node(self) -> bool:
@@ -998,8 +940,51 @@ class CorosyncConfig:
     def two_node(self, enabled: bool) -> None:
         self._set_raw('quorum.two_node', 1 if enabled else 0)
 
-    def set_two_node(self, enabled: bool) -> None:
-        self.two_node = enabled
+    def sync_two_node(self, expected_votes: typing.Optional[int] = None) -> bool:
+        """
+        Synchronize quorum.two_node based on configured node votes and QDevice state.
+
+        :param expected_votes: Fallback total node votes for non-nodelist (UDP multicast)
+            configurations where node entries are not listed in corosync.conf.
+        """
+        if self.is_qdevice_configured():
+            self.two_node = False
+            return False
+        nodes = self.nodes.list()
+        if nodes:
+            total_node_votes = sum(
+                (n.quorum_votes if n.quorum_votes is not None else 1)
+                for n in nodes
+            )
+            need_two_node = total_node_votes == 2
+        else:
+            # Non-nodelist configuration (e.g. UDP multicast)
+            if expected_votes is not None:
+                need_two_node = expected_votes == 2
+            else:
+                raw_expected = self._get_raw('quorum.expected_votes')
+                if raw_expected is not None:
+                    need_two_node = str(raw_expected) == '2'
+                else:
+                    return self.two_node
+        self.two_node = need_two_node
+        return need_two_node
+
+    def local_interfaces(self) -> list[str]:
+        """Return unique NIC names configured for Corosync on the local node."""
+        target_node = self.nodes.local()
+        if not target_node:
+            return []
+        corosync_nics: list[str] = []
+        for idx in sorted(target_node.addrs):
+            nic = None
+            try:
+                nic = network_utils.get_nic_by_subnet_of_addr(target_node.addrs[idx])
+            except Exception:
+                pass
+            if nic and nic not in corosync_nics:
+                corosync_nics.append(nic)
+        return corosync_nics
 
     def _get_raw(self, path: str, index: int = 0) -> typing.Any:
         try:

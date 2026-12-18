@@ -16,45 +16,45 @@ def test_query_status_exception():
     assert str(err.value) == "Wrong type \"test\" to query status"
 
 
-@mock.patch('crmsh.corosync.is_qdevice_configured')
-def test_query_qdevice_status_exception(mock_configured):
-    mock_configured.return_value = False
+@mock.patch('crmsh.corosync.CorosyncConfig.load')
+def test_query_qdevice_status_exception(mock_load):
+    mock_load.return_value = corosync.CorosyncConfig({}, None)
     with pytest.raises(ValueError) as err:
         corosync.query_qdevice_status()
     assert str(err.value) == "QDevice/QNetd not configured!"
-    mock_configured.assert_called_once_with()
+    mock_load.assert_called_once_with()
 
 
-def test_is_qdevice_configured_from_config():
-    assert corosync.is_qdevice_configured_from_config({
+def test_is_qdevice_configured():
+    assert corosync.CorosyncConfig({
         "quorum": {
             "device": {
                 "model": "net"
             }
         }
-    }) is True
+    }, None).is_qdevice_configured() is True
 
-    assert corosync.is_qdevice_configured_from_config({}) is False
-    assert corosync.is_qdevice_configured_from_config({"quorum": {}}) is False
-    assert corosync.is_qdevice_configured_from_config({"quorum": None}) is False
-    assert corosync.is_qdevice_configured_from_config({
+    assert corosync.CorosyncConfig({}, None).is_qdevice_configured() is False
+    assert corosync.CorosyncConfig({"quorum": {}}, None).is_qdevice_configured() is False
+    assert corosync.CorosyncConfig({"quorum": None}, None).is_qdevice_configured() is False
+    assert corosync.CorosyncConfig({
         "quorum": {
             "device": {
                 "model": "other"
             }
         }
-    }) is False
-    assert corosync.is_qdevice_configured_from_config({
+    }, None).is_qdevice_configured() is False
+    assert corosync.CorosyncConfig({
         "quorum": {
             "device": None
         }
-    }) is False
+    }, None).is_qdevice_configured() is False
 
 
 @mock.patch('crmsh.sh.ClusterShell.get_stdout_or_raise_error')
-@mock.patch('crmsh.corosync.is_qdevice_configured')
-def test_query_qdevice_status(mock_configured, mock_run):
-    mock_configured.return_value = True
+@mock.patch('crmsh.corosync.CorosyncConfig.load')
+def test_query_qdevice_status(mock_load, mock_run):
+    mock_load.return_value = corosync.CorosyncConfig({"quorum": {"device": {"model": "net"}}}, None)
     corosync.query_qdevice_status()
     mock_run.assert_called_once_with("corosync-qdevice-tool -sv")
 
@@ -189,80 +189,68 @@ def test_query_quorum_status_no_quorum(mock_run):
     mock_run.assert_called_once_with("corosync-quorumtool -s")
 
 
-@mock.patch("crmsh.corosync.is_qdevice_configured")
-def test_query_qnetd_status_no_qdevice(mock_qdevice_configured):
-    mock_qdevice_configured.return_value = False
+@mock.patch("crmsh.corosync.CorosyncConfig.load")
+def test_query_qnetd_status_no_qdevice(mock_load):
+    mock_load.return_value = corosync.CorosyncConfig({}, None)
     with pytest.raises(ValueError) as err:
         corosync.query_qnetd_status()
     assert str(err.value) == "QDevice/QNetd not configured!"
-    mock_qdevice_configured.assert_called_once_with()
+    mock_load.assert_called_once_with()
 
 
-@mock.patch("crmsh.corosync.get_value")
-@mock.patch("crmsh.corosync.is_qdevice_configured")
-def test_query_qnetd_status_no_cluster_name(mock_qdevice_configured, mock_get_value):
-    mock_qdevice_configured.return_value = True
-    mock_get_value.return_value = None
+@mock.patch("crmsh.corosync.CorosyncConfig.load")
+def test_query_qnetd_status_no_cluster_name(mock_load):
+    mock_load.return_value = corosync.CorosyncConfig({"quorum": {"device": {"model": "net"}}}, None)
     with pytest.raises(ValueError) as err:
         corosync.query_qnetd_status()
     assert str(err.value) == "cluster_name not configured!"
-    mock_qdevice_configured.assert_called_once_with()
-    mock_get_value.assert_called_once_with("totem.cluster_name")
+    mock_load.assert_called_once_with()
 
 
-@mock.patch("crmsh.corosync.get_value")
-@mock.patch("crmsh.corosync.is_qdevice_configured")
-def test_query_qnetd_status_no_host(mock_qdevice_configured, mock_get_value):
-    mock_qdevice_configured.return_value = True
-    mock_get_value.side_effect = ["hacluster", None]
+@mock.patch("crmsh.corosync.CorosyncConfig.load")
+def test_query_qnetd_status_no_host(mock_load):
+    mock_load.return_value = corosync.CorosyncConfig({
+        "totem": {"cluster_name": "hacluster"},
+        "quorum": {"device": {"model": "net"}},
+    }, None)
     with pytest.raises(ValueError) as err:
         corosync.query_qnetd_status()
     assert str(err.value) == "host for qnetd not configured!"
-    mock_qdevice_configured.assert_called_once_with()
-    mock_get_value.assert_has_calls([
-        mock.call("totem.cluster_name"),
-        mock.call("quorum.device.net.host")
-        ])
+    mock_load.assert_called_once_with()
 
 
 @mock.patch('crmsh.utils.user_pair_for_ssh')
 @mock.patch("crmsh.parallax.parallax_call")
-@mock.patch("crmsh.corosync.get_value")
-@mock.patch("crmsh.corosync.is_qdevice_configured")
-def test_query_qnetd_status_copy_id_failed(mock_qdevice_configured,
-        mock_get_value, mock_parallax_call, mock_user_pair_for_ssh):
+@mock.patch("crmsh.corosync.CorosyncConfig.load")
+def test_query_qnetd_status_copy_id_failed(mock_load,
+        mock_parallax_call, mock_user_pair_for_ssh):
     mock_user_pair_for_ssh.return_value = "alice", "root"
     mock_parallax_call.side_effect = ValueError("Failed on 10.10.10.123: foo")
-    mock_qdevice_configured.return_value = True
-    mock_get_value.side_effect = ["hacluster", "10.10.10.123"]
+    mock_load.return_value = corosync.CorosyncConfig({
+        "totem": {"cluster_name": "hacluster"},
+        "quorum": {"device": {"model": "net", "net": {"host": "10.10.10.123"}}},
+    }, None)
     with pytest.raises(ValueError) as err:
         corosync.query_qnetd_status()
     assert err.value.args[0] == "Failed on 10.10.10.123: foo"
-    mock_qdevice_configured.assert_called_once_with()
-    mock_get_value.assert_has_calls([
-        mock.call("totem.cluster_name"),
-        mock.call("quorum.device.net.host")
-        ])
+    mock_load.assert_called_once_with()
 
 
 @mock.patch('crmsh.utils.user_pair_for_ssh')
 @mock.patch("crmsh.parallax.parallax_call")
-@mock.patch("crmsh.corosync.get_value")
-@mock.patch("crmsh.corosync.is_qdevice_configured")
-def test_query_qnetd_status_copy(mock_qdevice_configured, mock_get_value,
+@mock.patch("crmsh.corosync.CorosyncConfig.load")
+def test_query_qnetd_status_copy(mock_load,
         mock_parallax_call, mock_user_pair_for_ssh):
     mock_user_pair_for_ssh.return_value = "alice", "root"
-    mock_qdevice_configured.return_value = True
-    mock_get_value.side_effect = ["hacluster", "10.10.10.123"]
+    mock_load.return_value = corosync.CorosyncConfig({
+        "totem": {"cluster_name": "hacluster"},
+        "quorum": {"device": {"model": "net", "net": {"host": "10.10.10.123"}}},
+    }, None)
     mock_parallax_call.return_value = [("node1", (0, "data", None)), ]
 
     corosync.query_qnetd_status()
 
-    mock_qdevice_configured.assert_called_once_with()
-    mock_get_value.assert_has_calls([
-        mock.call("totem.cluster_name"),
-        mock.call("quorum.device.net.host")
-        ])
+    mock_load.assert_called_once_with()
     mock_parallax_call.assert_called_once_with(["10.10.10.123"], "corosync-qnetd-tool -lv -c hacluster")
 
 
@@ -279,14 +267,14 @@ def test_get_corosync_value_dict(mock_get_value):
     assert res == {"token": 10, "consensus": 12}
 
 
-@mock.patch('crmsh.corosync.get_value')
+@mock.patch('crmsh.corosync.ConfParser')
 @mock.patch('crmsh.sh.ClusterShell.get_stdout_or_raise_error')
-def test_get_corosync_value_raise(mock_run, mock_get_value):
+def test_get_corosync_value_raise(mock_run, mock_parser):
     mock_run.side_effect = ValueError
-    mock_get_value.return_value = None
+    mock_parser.return_value.get.return_value = None
     assert corosync.get_corosync_value("xxx") is None
     mock_run.assert_called_once_with("corosync-cmapctl runtime.config.xxx")
-    mock_get_value.assert_called_once_with("xxx")
+    mock_parser.return_value.get.assert_called_once_with("xxx")
 
 
 @mock.patch('crmsh.sh.ClusterShell.get_stdout_or_raise_error')
@@ -815,29 +803,29 @@ def _make_corosync_cfg(nodes=None, transport='knet'):
 
 
 @mock.patch("crmsh.utils.this_node")
-@mock.patch("crmsh.corosync.CorosyncConfig.load")
-def test_get_local_node_ring_addresses(mock_load, mock_this_node):
+def test_node_manager_local(mock_this_node):
     mock_this_node.return_value = "node1"
-    mock_load.return_value = _make_corosync_cfg([
+    cfg = _make_corosync_cfg([
         {"name": "node1", "ring0_addr": "192.168.1.10", "ring1_addr": "10.0.0.10"},
         {"name": "node2", "ring0_addr": "192.168.1.20", "ring1_addr": "10.0.0.20"},
     ])
-    res = corosync._get_local_node_ring_addresses()
-    assert res == ["192.168.1.10", "10.0.0.10"]
+    local = cfg.nodes.local()
+    assert local is not None
+    assert local.addrs == {0: "192.168.1.10", 1: "10.0.0.10"}
 
 
 @mock.patch("crmsh.network_utils.InterfacesInfo.ip_in_local")
 @mock.patch("crmsh.utils.this_node")
-@mock.patch("crmsh.corosync.CorosyncConfig.load")
-def test_get_local_node_ring_addresses_fallback(mock_load, mock_this_node, mock_ip_in_local):
+def test_node_manager_local_fallback(mock_this_node, mock_ip_in_local):
     mock_this_node.return_value = "local_hostname"
-    mock_load.return_value = _make_corosync_cfg([
+    cfg = _make_corosync_cfg([
         {"ring0_addr": "192.168.1.10"},
         {"ring0_addr": "192.168.1.20"},
     ])
     mock_ip_in_local.side_effect = lambda ip: ip == "192.168.1.10"
-    res = corosync._get_local_node_ring_addresses()
-    assert res == ["192.168.1.10"]
+    local = cfg.nodes.local()
+    assert local is not None
+    assert local.addrs == {0: "192.168.1.10"}
 
 
 class TestCorosyncConfigAndNodeManager(unittest.TestCase):
@@ -846,16 +834,20 @@ class TestCorosyncConfigAndNodeManager(unittest.TestCase):
         self.assertEqual("knet", cfg.transport)
         self.assertIsNone(cfg.cluster_name)
         self.assertIsNone(cfg.ip_version)
+        self.assertFalse(cfg.is_ipv6)
+        self.assertEqual("/var/log/cluster/corosync.log", cfg.logfile)
+        self.assertIsNone(cfg.qdevice_host)
         self.assertFalse(cfg.is_qdevice_configured())
 
         cfg.cluster_name = "hacluster"
         cfg.transport = "knet"
         cfg.ip_version = "ipv6"
-        cfg.set_two_node(True)
+        cfg.two_node = True
         cfg.set_totem_option("token", 5000)
 
         self.assertEqual("hacluster", cfg.cluster_name)
         self.assertEqual("ipv6", cfg.ip_version)
+        self.assertTrue(cfg.is_ipv6)
         self.assertEqual(1, cfg.dom["quorum"]["two_node"])
         self.assertEqual(5000, cfg.dom["totem"]["token"])
 
@@ -959,13 +951,100 @@ class TestCorosyncConfigAndNodeManager(unittest.TestCase):
         self.assertIsNotNone(removed)
         self.assertEqual(3, removed.quorum_votes)
 
+    def test_qdevice_and_sync_two_node(self):
+        cfg = _make_corosync_cfg([
+            {"nodeid": "1", "name": "node1", "ring0_addr": "192.0.2.1"},
+            {"nodeid": "2", "name": "node2", "ring0_addr": "192.0.2.2"},
+        ])
+        self.assertTrue(cfg.sync_two_node())
+        self.assertTrue(cfg.two_node)
+
+        cfg.configure_qdevice(
+            host="10.0.0.10",
+            port=5403,
+            algorithm="ffsplit",
+            tie_breaker="lowest",
+            tls="on",
+            votes=1,
+            heuristics={"mode": "on", "exec_ping0": "/bin/true"},
+        )
+        self.assertTrue(cfg.is_qdevice_configured())
+        self.assertEqual("10.0.0.10", cfg.qdevice_host)
+        self.assertFalse(cfg.sync_two_node())
+        self.assertFalse(cfg.two_node)
+
+        cfg.remove_qdevice()
+        self.assertFalse(cfg.is_qdevice_configured())
+        self.assertIsNone(cfg.qdevice_host)
+        self.assertTrue(cfg.sync_two_node())
+        self.assertTrue(cfg.two_node)
+
+        cfg.nodes.add("node3", {0: "192.0.2.3"})
+        self.assertFalse(cfg.sync_two_node())
+        self.assertFalse(cfg.two_node)
+
+    def test_sync_two_node_non_nodelist_udp_multicast(self):
+        cfg = corosync.CorosyncConfig.from_string(
+            "totem {\n"
+            "    version: 2\n"
+            "    transport: udp\n"
+            "    interface {\n"
+            "        ringnumber: 0\n"
+            "        bindnetaddr: 192.168.1.0\n"
+            "        mcastaddr: 239.255.1.1\n"
+            "        mcastport: 5405\n"
+            "    }\n"
+            "}\n"
+            "quorum {\n"
+            "    provider: corosync_votequorum\n"
+            "    two_node: 1\n"
+            "}\n"
+        )
+        # Without nodelist, expected_votes arg, or quorum.expected_votes, preserve two_node
+        self.assertTrue(cfg.sync_two_node())
+        self.assertTrue(cfg.two_node)
+
+        # Adding QDevice disables two_node even without nodelist
+        cfg.configure_qdevice(
+            host="10.0.0.10",
+            port=5403,
+            algorithm="ffsplit",
+            tie_breaker="lowest",
+            tls="on",
+            votes=1,
+        )
+        self.assertFalse(cfg.sync_two_node())
+        self.assertFalse(cfg.two_node)
+
+        # Removing QDevice with expected_votes=2 restores two_node
+        cfg.remove_qdevice()
+        self.assertTrue(cfg.sync_two_node(expected_votes=2))
+        self.assertTrue(cfg.two_node)
+
+        # Explicit expected_votes != 2 disables two_node
+        self.assertFalse(cfg.sync_two_node(expected_votes=3))
+        self.assertFalse(cfg.two_node)
+        self.assertFalse(cfg.sync_two_node(expected_votes=1))
+        self.assertFalse(cfg.two_node)
+
+        # Falls back to quorum.expected_votes in corosync.conf when present
+        cfg.dom["quorum"]["expected_votes"] = 2
+        self.assertTrue(cfg.sync_two_node())
+        self.assertTrue(cfg.two_node)
+        cfg.dom["quorum"]["expected_votes"] = 3
+        self.assertFalse(cfg.sync_two_node())
+        self.assertFalse(cfg.two_node)
+
 
 @mock.patch("crmsh.network_utils.get_nic_by_subnet_of_addr")
-@mock.patch("crmsh.corosync._get_local_node_ring_addresses")
-def test_get_corosync_interfaces(mock_get_addrs, mock_get_nic):
-    mock_get_addrs.return_value = ["192.168.1.10", "10.0.0.10"]
+@mock.patch("crmsh.utils.this_node")
+def test_local_interfaces(mock_this_node, mock_get_nic):
+    mock_this_node.return_value = "node1"
+    cfg = _make_corosync_cfg([
+        {"name": "node1", "ring0_addr": "192.168.1.10", "ring1_addr": "10.0.0.10"},
+    ])
     mock_get_nic.side_effect = ["eth0", "eth1"]
-    res = corosync.get_corosync_interfaces()
+    res = cfg.local_interfaces()
     assert res == ["eth0", "eth1"]
 
 

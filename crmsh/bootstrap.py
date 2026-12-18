@@ -367,7 +367,11 @@ class GlobalVariables(object):
                 except ValueError:
                     pass
             if self.args.stage == "qdevice":
-                self.qdevice_inst.valid_qdevice_options(BootstrapQDeviceValidationCallback(), corosync.get_corosync_interfaces())
+                try:
+                    corosync_nics = corosync.CorosyncConfig.load().local_interfaces()
+                except ValueError:
+                    corosync_nics = []
+                self.qdevice_inst.valid_qdevice_options(BootstrapQDeviceValidationCallback(), corosync_nics)
             else:
                 corosync_nics = self.interfaces_inst.input_nic_list or []
                 if not corosync_nics:
@@ -791,7 +795,7 @@ def init_cluster_local():
         utils.fatal(f"Failed to start cluster services.{failed_services_str}")
 
     if _global_variables and _global_variables.args.type == "init":
-        if corosync.is_qdevice_configured():
+        if corosync.CorosyncConfig.load().is_qdevice_configured():
             logger.info("Starting and enable %s on %s", constants.COROSYNC_QDEVICE_SERVICE, utils.this_node())
             if not service_manager.start_service(constants.COROSYNC_QDEVICE_SERVICE, enable=True):
                 logger.error("Failed to start %s on %s", constants.COROSYNC_QDEVICE_SERVICE, utils.this_node())
@@ -1232,7 +1236,7 @@ def init_qnetd_remote():
     """
     local_user, remote_user, join_node = _select_user_pair_for_ssh_for_secondary_components(_global_variables.args.cluster_node)
     join_node_key_content = ssh_key.fetch_public_key_content_list(join_node, remote_user)[0]
-    qnetd_host = corosync.get_value("quorum.device.net.host")
+    qnetd_host = corosync.CorosyncConfig.load().qdevice_host
     _, qnetd_user, qnetd_host = _select_user_pair_for_ssh_for_secondary_components(qnetd_host)
     authorized_key_manager = ssh_key.AuthorizedKeyManager(sh.cluster_shell())
     authorized_key_manager.add(qnetd_host, qnetd_user, ssh_key.InMemoryPublicKey(join_node_key_content))
@@ -1301,6 +1305,8 @@ def adjust_corosync_parameters_according_to_profiles():
     """
     if not _global_variables.profiles_dict:
         return
+    parser = corosync.ConfParser()
+    changed = False
     for k, v in _global_variables.profiles_dict.items():
         # Format like: corosync.totem.token: 5000
         if k == "corosync.totem.secauth" and v != "on":
@@ -1308,7 +1314,10 @@ def adjust_corosync_parameters_according_to_profiles():
         elif k == "corosync.totem.crypto_hash" and v == "none":
             logger.warning("Ignoring profile setting %s: %s: message authentication is required", k, v)
         elif k.startswith("corosync."):
-            corosync.set_value('.'.join(k.split('.')[1:]), v)
+            parser.set('.'.join(k.split('.')[1:]), v)
+            changed = True
+    if changed:
+        parser.save()
 
 
 def get_address_list() -> typing.List[str]:
@@ -1433,7 +1442,7 @@ op_defaults op-options: timeout=600
 rsc_defaults rsc-options: resource-stickiness=1 migration-threshold=3
 """)
 
-    adjust_properties()
+    adjust_properties(corosync.CorosyncConfig.load())
 
 
 def init_admin():
@@ -1492,8 +1501,12 @@ def configure_qdevice_interactive():
             qdevice.QDevice.check_qnetd_addr(qnetd_host, cb)
             assert _global_variables is not None
             assert _global_variables.interfaces_inst is not None
+            try:
+                local_ifaces = corosync.CorosyncConfig.load().local_interfaces()
+            except ValueError:
+                local_ifaces = []
             corosync_nics = (
-                corosync.get_corosync_interfaces()
+                local_ifaces
                 or _global_variables.interfaces_inst.input_nic_list
                 or [_global_variables.default_nic]
             )
@@ -1604,7 +1617,7 @@ def do_init_qdevice(in_stage: bool = False):
     _setup_passwordless_ssh_for_qnetd(cluster_node_list)
 
     qdevice_inst = _global_variables.qdevice_inst
-    if corosync.is_qdevice_configured() and not confirm("Qdevice is already configured - overwrite?"):
+    if corosync.CorosyncConfig.load().is_qdevice_configured() and not confirm("Qdevice is already configured - overwrite?"):
         if in_stage:
             qdevice_inst.start_qdevice_service()
         return
@@ -1616,7 +1629,7 @@ def do_init_qdevice(in_stage: bool = False):
     if in_stage:
         qdevice_inst.start_qdevice_service()
 
-    adjust_properties()
+    adjust_properties(corosync.CorosyncConfig.load())
 
 
 def init():
@@ -1948,7 +1961,8 @@ def join_cluster(seed_host, remote_user):
     file_list_to_retrieve = [f for f in get_files_to_sync() if f != CSYNC2_KEY and f != CSYNC2_CFG]
     retrieve_files(seed_host, file_list_to_retrieve)
 
-    is_qdevice_configured = corosync.is_qdevice_configured()
+    cfg = corosync.CorosyncConfig.load()
+    is_qdevice_configured = cfg.is_qdevice_configured()
     if is_qdevice_configured and not ServiceManager().service_is_available("corosync-qdevice.service"):
         utils.fatal("corosync-qdevice.service is not available")
 
@@ -1957,11 +1971,10 @@ def join_cluster(seed_host, remote_user):
     shutil.copy(corosync.conf(), _global_variables.get_corosync_conf_orig())
 
     # check if use IPv6
-    _global_variables.ipv6 = corosync.is_using_ipv6()
+    _global_variables.ipv6 = cfg.is_ipv6
 
     init_network()
 
-    cfg = corosync.CorosyncConfig.load()
     active_links = cfg.links.active_linknumbers()
     link_number = len(active_links) if active_links else 1
     if not active_links:
@@ -2021,8 +2034,6 @@ def join_cluster(seed_host, remote_user):
     # attempt to join the cluster failed)
     init_cluster_local()
 
-    adjust_properties()
-
     # Ditch no-quorum-policy=ignore
     no_quorum_policy = utils.get_property("no-quorum-policy")
     if no_quorum_policy == "ignore":
@@ -2030,12 +2041,16 @@ def join_cluster(seed_host, remote_user):
         if not utils.delete_property("no-quorum-policy"):
             logger.error("Failed to delete no-quorum-policy=ignore")
 
-    corosync.configure_two_node()
+    cfg = corosync.CorosyncConfig.load()
+    cfg.sync_two_node()
+    cfg.save()
     sync_path(corosync.conf(), seed_host)
     sync_files_to_disk()
 
     with logger_utils.status_long("Reloading cluster configuration"):
         shell.get_stdout_or_raise_error("corosync-cfgtool -R")
+
+    adjust_properties(cfg)
 
     service_manager = ServiceManager()
     if is_qdevice_configured:
@@ -2151,14 +2166,17 @@ def remove_node_from_cluster(node, dead_node=False):
             removed = cfg.nodes.remove(addrs=node_ips)
         if removed is None:
             utils.fatal("Failed to remove node {} from corosync configuration".format(node))
-        cfg.save()
+        cfg.sync_two_node()
+    else:
+        remaining = utils.list_cluster_nodes()
+        cfg.sync_two_node(expected_votes=len(remaining) if remaining is not None else None)
+    cfg.save()
 
-    corosync.configure_two_node(removing=True)
     logger.info("Propagating configuration changes across the remaining nodes")
     sync_path(corosync.conf())
     sh.cluster_shell().get_stdout_or_raise_error("corosync-cfgtool -R")
 
-    adjust_properties()
+    adjust_properties(cfg)
 
     if not dead_node:
         FirewallManager(peer=node).remove_service()
@@ -2377,7 +2395,7 @@ def remove_qdevice() -> None:
     """
     Remove qdevice service and configuration from cluster
     """
-    if not corosync.is_qdevice_configured():
+    if not corosync.CorosyncConfig.load().is_qdevice_configured():
         utils.fatal("No QDevice configuration in this cluster")
     if not confirm("Removing QDevice service and configuration from cluster: Are you sure?"):
         return
@@ -2405,7 +2423,13 @@ def do_remove_qdevice(qdevice_reload_policy: qdevice.QdevicePolicy) -> None:
         qdevice.QDevice.remove_certification_files_on_qnetd()
         qdevice.QDevice.remove_qdevice_config()
         qdevice.QDevice.remove_qdevice_db()
-        corosync.configure_two_node(removing=True)
+        cfg = corosync.CorosyncConfig.load()
+        if cfg.nodes.list():
+            cfg.sync_two_node()
+        else:
+            remaining = utils.list_cluster_nodes()
+            cfg.sync_two_node(expected_votes=len(remaining) if remaining is not None else None)
+        cfg.save()
         sync_path(corosync.conf())
     if qdevice_reload_policy == qdevice.QdevicePolicy.QDEVICE_RELOAD:
         logger.info("Reloading cluster configuration after removing QDevice")
@@ -2413,7 +2437,7 @@ def do_remove_qdevice(qdevice_reload_policy: qdevice.QdevicePolicy) -> None:
     elif qdevice_reload_policy == qdevice.QdevicePolicy.QDEVICE_RESTART:
         restart_cluster()
 
-    adjust_properties()
+    adjust_properties(cfg)
 
 
 def bootstrap_remove(context):
@@ -2640,7 +2664,7 @@ def _select_user_pair_for_ssh_for_secondary_components(dest: str):
 
 
 def geo_cib_config(clusters):
-    cluster_name = corosync.get_values('totem.cluster_name')[0]
+    cluster_name = corosync.CorosyncConfig.load().cluster_name
     if cluster_name not in list(clusters.keys()):
         utils.fatal("Local cluster name is {}, expected {}".format(cluster_name, "|".join(list(clusters.keys()))))
 
@@ -2764,7 +2788,7 @@ def adjust_fencing_timeout():
         utils.set_property("fencing-timeout", value, conditional=True)
 
 
-def adjust_properties():
+def adjust_properties(corosync_cfg: corosync.CorosyncConfig):
     """
     Adjust properties for the cluster:
     - pcmk_delay_max
@@ -2781,10 +2805,9 @@ def adjust_properties():
     service_manager = ServiceManager()
     if not service_manager.service_is_active("pacemaker.service"):
         return
-    cfg = corosync.CorosyncConfig.load()
-    is_2node_wo_qdevice = len(cfg.nodes.list()) == 2 and not cfg.is_qdevice_configured()
+    is_2node_wo_qdevice = corosync_cfg.two_node
     if service_manager.service_is_active(constants.SBD_SERVICE):
-        sbd.SBDConfigChecker(quiet=True, fix=True).check_and_fix()
+        sbd.SBDConfigChecker(corosync_cfg, quiet=True, fix=True).check_and_fix()
     else:
         adjust_pcmk_delay_max(is_2node_wo_qdevice)
         adjust_fencing_timeout()

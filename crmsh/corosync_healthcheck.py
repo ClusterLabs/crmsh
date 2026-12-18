@@ -188,7 +188,7 @@ def check_quorum_status(local_node: str) -> CheckResult:
     )
 
 
-def check_nodeid_to_nodename_mapping(local_node: str, config: dict) -> CheckResult:
+def check_nodeid_to_nodename_mapping(local_node: str, config: corosync.CorosyncConfig) -> CheckResult:
     """
     Check against the mismatch of nodeid to nodename mapping between corosync.conf and CIB.
     """
@@ -226,23 +226,11 @@ def check_nodeid_to_nodename_mapping(local_node: str, config: dict) -> CheckResu
             None,
         )
 
-    try:
-        config_nodelist = config['nodelist']['node']
-    except KeyError:
-        config_nodelist = []
-    if not isinstance(config_nodelist, list):
-        config_nodelist = [config_nodelist]
-    corosync_id_to_name = {}
-    for node in config_nodelist:
-        nodeid_str = node.get('nodeid')
-        name = node.get('name')
-        if nodeid_str is not None:
-            try:
-                nodeid = int(nodeid_str)
-            except ValueError:
-                continue
-            if name is not None:
-                corosync_id_to_name[nodeid] = name
+    corosync_id_to_name = {
+        node.nodeid: node.name
+        for node in config.nodes.list()
+        if node.nodeid is not None and node.name is not None
+    }
 
     cib_id_to_name = {node.node_id: node.uname for node in cib_nodes}
     if corosync_id_to_name == cib_id_to_name:
@@ -497,12 +485,12 @@ def check_knet_link_network_interface(local_node: str, lm: corosync.LinkManager)
     )
 
 
-def check_qdevice_network_interface(local_node: str, config: dict) -> CheckResult:
+def check_qdevice_network_interface(local_node: str, config: corosync.CorosyncConfig) -> CheckResult:
     """
     Check if QNetd is configured on a network interface distinct from Corosync links.
     """
     CHECK_NAME = "Check QDevice Network Interface"
-    if not corosync.is_qdevice_configured_from_config(config):
+    if not config.is_qdevice_configured():
         return CheckResult(
             CHECK_NAME,
             True,
@@ -512,10 +500,8 @@ def check_qdevice_network_interface(local_node: str, config: dict) -> CheckResul
             None,
         )
 
-    device_config = config.get("quorum", {}).get("device", {})
-
-    net_config = device_config.get("net", {})
-    if not isinstance(net_config, dict) or not net_config.get("host"):
+    qnetd_host = config.qdevice_host
+    if not qnetd_host:
         return CheckResult(
             CHECK_NAME,
             False,
@@ -525,8 +511,7 @@ def check_qdevice_network_interface(local_node: str, config: dict) -> CheckResul
             "Configure a valid host for QNetd in corosync.conf.",
         )
 
-    qnetd_host = net_config["host"]
-    corosync_nics = corosync.get_corosync_interfaces()
+    corosync_nics = config.local_interfaces()
     if not corosync_nics:
         return CheckResult(
             CHECK_NAME,
@@ -648,13 +633,13 @@ def _parse_qdevice_status(output: str) -> list[_QDeviceNodeStatus]:
 
 def check_qdevice_status(
     local_node: str,
-    config: dict,
+    config: corosync.CorosyncConfig,
 ) -> CheckResult:
     """
     Check if QDevice status is operational on each node in quorumtool output.
     """
     CHECK_NAME = "Check QDevice Status"
-    if not corosync.is_qdevice_configured_from_config(config):
+    if not config.is_qdevice_configured():
         return CheckResult(
             CHECK_NAME,
             True,
@@ -771,7 +756,7 @@ def check_health(
         return
 
     try:
-        corosync_config = corosync.load_config_file()
+        corosync_config = corosync.CorosyncConfig.load()
     except ValueError as e:
         logger.error("Failed to load or parse corosync.conf: %s", e)
         yield CheckResult(
@@ -784,7 +769,7 @@ def check_health(
         )
         return
 
-    lm = corosync.LinkManager(corosync_config)
+    lm = corosync_config.links
 
     if not local_only:
         if nodes is None:

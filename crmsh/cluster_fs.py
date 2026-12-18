@@ -217,7 +217,7 @@ e.g. crm cluster init {self.type.lower()} -o <device>
         """
         Creating OCFS2/GFS2 filesystem for the target device
         """
-        cluster_name = corosync.get_value('totem.cluster_name')
+        cluster_name = corosync.CorosyncConfig.load().cluster_name
         mkfs_cmd = ""
         if self.type == "OCFS2":
             # TODO now -N value is fixed to 8, need to be configurable in the future if needed

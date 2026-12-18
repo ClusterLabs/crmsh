@@ -379,7 +379,7 @@ class Corosync(command.UI):
         '''
         Display the corosync log file (if any).
         '''
-        logfile = corosync.get_value('logging.logfile')
+        logfile = corosync.CorosyncConfig.load().logfile
         if not logfile:
             context.fatal_error("No corosync log file configured")
         utils.page_file(logfile)
@@ -388,7 +388,7 @@ class Corosync(command.UI):
     @command.completers(completers.call(corosync.get_all_paths))
     def do_get(self, context, path):
         """Get a corosync configuration value"""
-        for v in corosync.get_values(path):
+        for v in corosync.ConfParser().get_all(path):
             print(v)
 
     @command.skill_level('administrator')

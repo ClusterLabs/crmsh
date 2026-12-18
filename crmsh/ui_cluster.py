@@ -68,9 +68,7 @@ def script_args(args):
 def get_cluster_name():
     cluster_name = None
     if not ServiceManager(sh.ClusterShellAdaptorForLocalShell(sh.LocalShell())).service_is_active("corosync.service"):
-        name = corosync.get_values('totem.cluster_name')
-        if name:
-            cluster_name = name[0]
+        cluster_name = corosync.CorosyncConfig.load().cluster_name
     else:
         cluster_name = cibconfig.cib_factory_instance().get_property('cluster-name')
     return cluster_name
@@ -225,7 +223,7 @@ class Cluster(command.UI):
 
         service_check_list = ["pacemaker.service"]
         start_qdevice = False
-        if corosync.is_qdevice_configured():
+        if corosync.CorosyncConfig.load().is_qdevice_configured():
             start_qdevice = True
             service_check_list.append("corosync-qdevice.service")
 
@@ -363,7 +361,7 @@ class Cluster(command.UI):
         node_list = self._resolve_target_nodes(node_args, all_nodes)
         service_manager = ServiceManager()
         node_list = service_manager.enable_service("pacemaker.service", node_list=node_list, now=now_flag)
-        if service_manager.service_is_available("corosync-qdevice.service") and corosync.is_qdevice_configured():
+        if service_manager.service_is_available("corosync-qdevice.service") and corosync.CorosyncConfig.load().is_qdevice_configured():
             service_manager.enable_service("corosync-qdevice.service", node_list=node_list, now=now_flag)
 
         action_msg = "enabled and started" if now_flag else "enabled"
@@ -678,11 +676,13 @@ Finally run `crm cluster init qdevice` on any node in the cluster to re-deploy t
             logger.info(suggestion)
             return
 
-        old_name = corosync.get_value('totem.cluster_name')
+        cfg = corosync.CorosyncConfig.load()
+        old_name = cfg.cluster_name
         if old_name and new_name == old_name:
             context.fatal_error("Expected a different cluster name")
         logger.info("Setting totem.cluster_name to %s in corosync.conf", new_name)
-        corosync.set_value('totem.cluster_name', new_name)
+        cfg.cluster_name = new_name
+        cfg.save()
 
         nodes = utils.list_cluster_nodes_except_me()
         if len(nodes) >= 1:
@@ -919,7 +919,7 @@ to get the geo cluster configuration.""",
                     return False
                 crmsh.options.force |= parsed_args.force
                 fix = parsed_args.fix
-                checker = sbd.SBDConfigChecker(quiet=fix, fix=fix)
+                checker = sbd.SBDConfigChecker(corosync.CorosyncConfig.load(), quiet=fix, fix=fix)
                 try:
                     result = checker.check_and_fix()
                 except sbd.FixFailure as e:

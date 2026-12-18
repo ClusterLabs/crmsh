@@ -638,9 +638,9 @@ class TestQDevice(unittest.TestCase):
                                           'rm -rf /etc/corosync/qdevice/net/*'.format())
 
     @mock.patch('logging.Logger.warning')
-    @mock.patch('crmsh.corosync.get_value')
+    @mock.patch('crmsh.corosync.CorosyncConfig.load')
     @mock.patch('crmsh.sh.ClusterShell.get_stdout_or_raise_error')
-    def test_check_qdevice_vote(self, mock_run, mock_get_value, mock_warning):
+    def test_check_qdevice_vote(self, mock_run, mock_load, mock_warning):
         data = """
 Membership information
 ----------------------
@@ -649,19 +649,18 @@ Membership information
          0          0            Qdevice
         """
         mock_run.return_value = data
-        mock_get_value.return_value = "qnetd-node"
+        mock_load.return_value.qdevice_host = "qnetd-node"
         qdevice.QDevice.check_qdevice_vote()
         mock_run.assert_called_once_with("corosync-quorumtool -s", success_exit_status={0, 2})
-        mock_get_value.assert_called_once_with("quorum.device.net.host")
         mock_warning.assert_called_once_with("Qdevice's vote is 0, which simply means Qdevice can't talk to Qnetd(qnetd-node) for various reasons.")
 
     @mock.patch('crmsh.bootstrap.sync_path')
     @mock.patch('crmsh.corosync.conf')
-    @mock.patch('crmsh.corosync.configure_two_node')
+    @mock.patch('crmsh.corosync.CorosyncConfig.load')
     @mock.patch('crmsh.log.LoggerUtils.status_long')
     @mock.patch('crmsh.qdevice.QDevice.remove_qdevice_db')
     def test_certificate_and_config_qdevice(self, mock_rm_db, mock_status_long,
-            mock_configure_two_node, mock_conf, mock_sync_path):
+            mock_load, mock_conf, mock_sync_path):
         mock_status_long.return_value.__enter__ = mock.Mock()
         mock_status_long.return_value.__exit__ = mock.Mock()
         self.qdevice_with_stage_cluster_name.certificate_process_on_init = mock.Mock()
@@ -673,6 +672,8 @@ Membership information
 
         mock_rm_db.assert_called_once_with(is_stage=True)
         self.qdevice_with_stage_cluster_name.certificate_process_on_init.assert_called_once_with()
+        mock_load.return_value.sync_two_node.assert_called_once_with()
+        mock_load.return_value.save.assert_called_once_with()
         mock_sync_path.assert_called_once_with("/etc/corosync/corosync.conf")
     
     @mock.patch('crmsh.network_utils.check_port_open')
@@ -774,23 +775,22 @@ Membership information
             mock.call("systemctl enable corosync-qdevice"),
             ])
 
-    @mock.patch('crmsh.corosync.is_qdevice_configured')
-    def test_remove_certification_files_on_qnetd_return(self, mock_configured):
-        mock_configured.return_value = False
+    @mock.patch('crmsh.corosync.CorosyncConfig.load')
+    def test_remove_certification_files_on_qnetd_return(self, mock_load):
+        mock_load.return_value.is_qdevice_configured.return_value = False
         qdevice.QDevice.remove_certification_files_on_qnetd()
-        mock_configured.assert_called_once_with()
+        mock_load.return_value.is_qdevice_configured.assert_called_once_with()
 
     @mock.patch('crmsh.sh.ClusterShell.get_stdout_or_raise_error')
-    @mock.patch('crmsh.corosync.get_value')
-    @mock.patch('crmsh.corosync.is_qdevice_configured')
-    def test_remove_certification_files_on_qnetd(self, mock_configured, mock_get_value, mock_run):
-        mock_configured.return_value = True
-        mock_get_value.side_effect = ["qnetd-node", "cluster1"]
+    @mock.patch('crmsh.corosync.CorosyncConfig.load')
+    def test_remove_certification_files_on_qnetd(self, mock_load, mock_run):
+        mock_cfg = mock.Mock()
+        mock_cfg.is_qdevice_configured.return_value = True
+        mock_cfg.qdevice_host = "qnetd-node"
+        mock_cfg.cluster_name = "cluster1"
+        mock_load.return_value = mock_cfg
         qdevice.QDevice.remove_certification_files_on_qnetd()
-        mock_configured.assert_called_once_with()
-        mock_get_value.assert_has_calls([
-            mock.call("quorum.device.net.host"),
-            mock.call("totem.cluster_name")])
+        mock_cfg.is_qdevice_configured.assert_called_once_with()
         crt_file = "/etc/corosync/qnetd/nssdb/cluster-cluster1.crt"
         crt_cmd = "test -f {crt_file} && rm -f {crt_file}".format(crt_file=crt_file)
         crq_file = "/etc/corosync/qnetd/nssdb/qdevice-net-node.crq.cluster1"
@@ -799,16 +799,13 @@ Membership information
             mock.call(crt_cmd, "qnetd-node"),
             mock.call(crq_cmd, "qnetd-node")])
 
-    @mock.patch('crmsh.corosync.conf')
-    @mock.patch('crmsh.corosync.ConfParser')
-    def test_remove_qdevice_config(self, mock_parser, mock_conf):
-        mock_parser_inst = mock.Mock()
-        mock_parser.return_value = mock_parser_inst
-        mock_parser_inst.convert2string.return_value = "data"
-        mock_conf.return_value = "corosync.conf"
+    @mock.patch('crmsh.corosync.CorosyncConfig.load')
+    def test_remove_qdevice_config(self, mock_load):
+        mock_cfg = mock.Mock()
+        mock_load.return_value = mock_cfg
         self.qdevice_with_invalid_cmds_relative_path.remove_qdevice_config()
-        mock_parser_inst.remove.assert_called_once_with("quorum.device")
-        mock_parser_inst.save.assert_called_once()
+        mock_cfg.remove_qdevice.assert_called_once_with()
+        mock_cfg.save.assert_called_once_with()
 
     def test_valid_qdevice_options_with_custom_callback(self):
         class DummyCallback(qdevice.QDeviceValidationCallback):
