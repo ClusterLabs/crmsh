@@ -2687,7 +2687,20 @@ def add_time_unit_if_needed(time_value):
     """
     Add time unit if needed
     """
-    return "{}s".format(time_value) if not time_value_with_unit(time_value) else time_value
+    return f"{time_value}s" if re.fullmatch(r"\d+", str(time_value)) else time_value
+
+
+_TIME_WITH_UNIT_RE = re.compile(r"\s*\+?\d[\d.]*\s*(?:$|[smh]|us)", re.IGNORECASE)
+_ISO8601_DURATION_RE = re.compile(r"P(?:T*\d+[YMWDHS])+T*(?:[/\s]|$)")
+
+
+def is_valid_time_value(time_value):
+    """
+    Check if the value is a time duration accepted by pacemaker, see pcmk_parse_interval_spec():
+    a number with an optional unit (matched by prefix, like pacemaker), or an ISO 8601 duration
+    """
+    time_value = str(time_value)
+    return _TIME_WITH_UNIT_RE.match(time_value) is not None or _ISO8601_DURATION_RE.match(time_value) is not None
 
 
 def time_value_with_unit(time_value):

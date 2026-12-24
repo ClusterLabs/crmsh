@@ -1392,3 +1392,17 @@ class TestAsk(unittest.TestCase):
         mock_input.assert_not_called()
         mock_logger_info.assert_called_once_with("%sN (auto-answered non-interactively)", "Do you want to commit them, or cancel the operation (y/N/c)? ")
 
+
+
+def test_is_valid_time_value():
+    for value in ('0', '10', '10s', '10 s', '2min', '500ms', '10seconds', '5minutes', '1hour', '+5',
+                  'PT5S', 'P1DT2H', 'PT1Y', 'P1D2H'):
+        assert utils.is_valid_time_value(value), value
+    for value in ('', 'abc', 'abcs', '-5', 's', '10abc', 'P', 'PT', 'PT5'):
+        assert not utils.is_valid_time_value(value), value
+
+
+def test_add_time_unit_if_needed():
+    assert utils.add_time_unit_if_needed('10') == '10s'
+    assert utils.add_time_unit_if_needed('10s') == '10s'
+    assert utils.add_time_unit_if_needed('PT5S') == 'PT5S'
