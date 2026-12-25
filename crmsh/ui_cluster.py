@@ -68,9 +68,7 @@ def script_args(args):
 def get_cluster_name():
     cluster_name = None
     if not ServiceManager(sh.ClusterShellAdaptorForLocalShell(sh.LocalShell())).service_is_active("corosync.service"):
-        name = corosync.get_values('totem.cluster_name')
-        if name:
-            cluster_name = name[0]
+        cluster_name = corosync.CorosyncConfig.load().cluster_name
     else:
         cluster_name = cibconfig.cib_factory_instance().get_property('cluster-name')
     return cluster_name
@@ -186,13 +184,38 @@ class Cluster(command.UI):
         self._inventory_nodes = None
         self._inventory_target = None
 
+    @staticmethod
+    def _resolve_target_nodes(node_args: typing.Sequence[str], all_nodes: bool) -> list[str]:
+        """
+        Resolve target cluster nodes for cluster lifecycle/run commands.
+
+        Discovers known nodes from CIB (falling back to corosync.conf when CIB
+        is unavailable), validates requested names or expands --all / defaults
+        to the local node, and filters selected nodes by SSH reachability (plus
+        mutual membership verification when CIB is present).
+        """
+        has_cib = True
+        known_nodes = utils.list_cluster_nodes()
+        if not known_nodes:
+            has_cib = False
+            if os.path.exists(corosync.conf()):
+                cfg = corosync.CorosyncConfig.load()
+                known_nodes = [n.addrs[min(n.addrs)] for n in cfg.nodes.list() if n.addrs]
+        if not known_nodes:
+            utils.fatal("Cannot get the member list of the cluster")
+        selected = utils.select_target_nodes(node_args, all_nodes, known_nodes)
+        if not node_args and not all_nodes:
+            return selected
+        return utils.filter_reachable_cluster_nodes(selected, verify_peer_membership=has_cib)
+
     @command.skill_level('administrator')
     def do_start(self, context, *args):
         '''
         Starts the cluster stack on all nodes or specific node(s)
         '''
         try:
-            node_list, _ = ui_utils.parse_and_validate_node_args("start", *args)
+            node_args, all_nodes, _ = ui_utils.parse_node_args("start", *args)
+            node_list = self._resolve_target_nodes(node_args, all_nodes)
         except network_utils.NoSSHError as msg:
             logger.error('%s', msg)
             logger.info("Please try 'crm cluster start' on each node")
@@ -200,7 +223,7 @@ class Cluster(command.UI):
 
         service_check_list = ["pacemaker.service"]
         start_qdevice = False
-        if corosync.is_qdevice_configured():
+        if corosync.CorosyncConfig.load().is_qdevice_configured():
             start_qdevice = True
             service_check_list.append("corosync-qdevice.service")
 
@@ -280,7 +303,8 @@ class Cluster(command.UI):
         Stops the cluster stack on all nodes or specific node(s)
         '''
         try:
-            node_list, _ = ui_utils.parse_and_validate_node_args("stop", *args)
+            node_args, all_nodes, _ = ui_utils.parse_node_args("stop", *args)
+            node_list = self._resolve_target_nodes(node_args, all_nodes)
         except network_utils.NoSSHError as msg:
             logger.error('%s', msg)
             logger.info("Please try 'crm cluster stop' on each node")
@@ -333,10 +357,11 @@ class Cluster(command.UI):
         '''
         Enable the cluster services on this node
         '''
-        node_list, now_flag = ui_utils.parse_and_validate_node_args("enable", *args)
+        node_args, all_nodes, now_flag = ui_utils.parse_node_args("enable", *args)
+        node_list = self._resolve_target_nodes(node_args, all_nodes)
         service_manager = ServiceManager()
         node_list = service_manager.enable_service("pacemaker.service", node_list=node_list, now=now_flag)
-        if service_manager.service_is_available("corosync-qdevice.service") and corosync.is_qdevice_configured():
+        if service_manager.service_is_available("corosync-qdevice.service") and corosync.CorosyncConfig.load().is_qdevice_configured():
             service_manager.enable_service("corosync-qdevice.service", node_list=node_list, now=now_flag)
 
         action_msg = "enabled and started" if now_flag else "enabled"
@@ -348,7 +373,8 @@ class Cluster(command.UI):
         '''
         Disable the cluster services on this node
         '''
-        node_list, now_flag = ui_utils.parse_and_validate_node_args("disable", *args)
+        node_args, all_nodes, now_flag = ui_utils.parse_node_args("disable", *args)
+        node_list = self._resolve_target_nodes(node_args, all_nodes)
         service_manager = ServiceManager()
         node_list = service_manager.disable_service("pacemaker.service", node_list=node_list, now=now_flag)
         service_manager.disable_service("corosync-qdevice.service", node_list=node_list, now=now_flag)
@@ -650,11 +676,13 @@ Finally run `crm cluster init qdevice` on any node in the cluster to re-deploy t
             logger.info(suggestion)
             return
 
-        old_name = corosync.get_value('totem.cluster_name')
+        cfg = corosync.CorosyncConfig.load()
+        old_name = cfg.cluster_name
         if old_name and new_name == old_name:
             context.fatal_error("Expected a different cluster name")
         logger.info("Setting totem.cluster_name to %s in corosync.conf", new_name)
-        corosync.set_value('totem.cluster_name', new_name)
+        cfg.cluster_name = new_name
+        cfg.save()
 
         nodes = utils.list_cluster_nodes_except_me()
         if len(nodes) >= 1:
@@ -891,7 +919,7 @@ to get the geo cluster configuration.""",
                     return False
                 crmsh.options.force |= parsed_args.force
                 fix = parsed_args.fix
-                checker = sbd.SBDConfigChecker(quiet=fix, fix=fix)
+                checker = sbd.SBDConfigChecker(corosync.CorosyncConfig.load(), quiet=fix, fix=fix)
                 try:
                     result = checker.check_and_fix()
                 except sbd.FixFailure as e:
@@ -1009,7 +1037,7 @@ to get the geo cluster configuration.""",
         '''
         Execute the given command on all nodes/specific node(s), report outcome
         '''
-        hosts = utils.validate_and_get_reachable_nodes(nodes, all_nodes=True)
+        hosts = self._resolve_target_nodes(nodes, all_nodes=True)
         for host, result in prun.prun({x: cmd for x in hosts}).items():
             if isinstance(result, prun.PRunError):
                 logger.error("[%s]: %s", host, result)

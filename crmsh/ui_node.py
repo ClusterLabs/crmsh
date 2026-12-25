@@ -362,7 +362,8 @@ class NodeMgmt(command.UI):
             args.append("--all")
 
         # Parse node option
-        node_list, _ = ui_utils.parse_and_validate_node_args("standby", *args)
+        node_args, all_nodes, _ = ui_utils.parse_node_args("standby", *args)
+        node_list = self._resolve_target_nodes(node_args, all_nodes)
         if not node_list:
             return
 
@@ -447,6 +448,29 @@ class NodeMgmt(command.UI):
         for node in node_list:
             logger.info("Setting standby=true on node %s", node)
 
+    @staticmethod
+    def _resolve_target_nodes(node_args, all_nodes: bool) -> list[str]:
+        """
+        Resolve target nodes for CIB-based node commands (standby/online).
+
+        Discovers cluster members from CIB and online Pacemaker remote nodes,
+        validates requested names or expands --all / defaults to local node,
+        and filters cluster members by SSH reachability and mutual membership
+        while keeping selected remote nodes.
+        """
+        cluster_members = utils.list_cluster_nodes()
+        if not cluster_members:
+            utils.fatal("Cannot get the member list of the cluster")
+        remote_nodes = xmlutil.CrmMonXMLParser().get_node_list(online=True, node_type="remote")
+        selected = utils.select_target_nodes(node_args, all_nodes, cluster_members + remote_nodes)
+        if not node_args and not all_nodes:
+            return selected
+        remote_set = set(remote_nodes)
+        members_selected = [n for n in selected if n not in remote_set]
+        remotes_selected = [n for n in selected if n in remote_set]
+        reachable_members = utils.filter_reachable_cluster_nodes(members_selected, verify_peer_membership=True) if members_selected else []
+        return reachable_members + remotes_selected
+
     @command.wait
     @command.completers_repeating(compl.exclude_completed(compl.standby_nodes))
     def do_online(self, context, *args):
@@ -455,7 +479,8 @@ class NodeMgmt(command.UI):
         To avoid race condition for --all option, melt all online values into one cib replace session
         """
         # Parse node option
-        node_list, _ = ui_utils.parse_and_validate_node_args("online", *args)
+        node_args, all_nodes, _ = ui_utils.parse_node_args("online", *args)
+        node_list = self._resolve_target_nodes(node_args, all_nodes)
         if not node_list:
             return
 

@@ -353,3 +353,26 @@ class TestCheckLinkRemovable(unittest.TestCase):
             0, 0, 0, 0,
         ]
         ui_corosync.Link._check_link_removable(self.mock_lm, 0)
+
+
+class TestLinkSaveChangedConfig(unittest.TestCase):
+    @mock.patch('crmsh.corosync.reload')
+    @mock.patch('crmsh.service_manager.ServiceManager.service_is_active')
+    @mock.patch('crmsh.corosync.push_configuration')
+    @mock.patch('crmsh.utils.this_node')
+    @mock.patch('crmsh.utils.list_cluster_nodes')
+    def test_reload_error_details_preserved(
+        self, mock_lcn, mock_this_node, mock_push, mock_sia, mock_reload
+    ):
+        mock_lcn.return_value = ['node1', 'node2']
+        mock_this_node.return_value = 'node1'
+        mock_push.return_value = True
+        mock_sia.return_value = True
+        mock_reload.side_effect = ValueError('corosync-cfgtool -R failed: Reload failed')
+        mock_cfg = mock.Mock(spec=corosync.CorosyncConfig)
+
+        with self.assertRaises(ValueError) as ctx:
+            ui_corosync.Link._Link__save_changed_config(mock_cfg, reload=True)
+
+        self.assertIn('Failed to reload corosync.conf', str(ctx.exception))
+        self.assertIn('corosync-cfgtool -R failed: Reload failed', str(ctx.exception))

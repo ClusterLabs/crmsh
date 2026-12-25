@@ -210,6 +210,59 @@ class DomQuery:
             case _:
                 del node[key]
 
+    def set(
+        self,
+        path: str | typing.List[str],
+        value,
+        index: int = 0,
+        list_sections: typing.AbstractSet[tuple[str, ...]] = frozenset(),
+    ):
+        if isinstance(path, str):
+            path = path.split('.')
+        node = self._dom
+        path_stack = tuple()
+        for key in path[:-1]:
+            path_stack = (*path_stack, key)
+            if key not in node:
+                new_node = dict()
+                node[key] = new_node
+                node = new_node
+            else:
+                match node[key]:
+                    case dict(_) as next_node:
+                        if index > 0 and path_stack in list_sections:
+                            if index == 1:
+                                new_node = dict()
+                                node[key] = [next_node, new_node]
+                                node = new_node
+                            else:
+                                raise IndexError(f'index out of range: {index}')
+                        else:
+                            node = next_node
+                    case list(_) as li:
+                        if index > len(li):
+                            raise IndexError(f'index out of range: {index}')
+                        elif index == len(li):
+                            new_node = dict()
+                            li.append(new_node)
+                            node = new_node
+                        else:
+                            node = li[index]
+        key = path[-1]
+        if key not in node:
+            node[key] = value
+        else:
+            match node[key]:
+                case list(_) as li:
+                    if index > len(li):
+                        raise IndexError(f'index out of range: {index}')
+                    elif index == len(li):
+                        li.append(value)
+                    else:
+                        li[index] = value
+                case _:
+                    node[key] = value
+
 
 class DomSerializer:
     """serialize a DOM into bytes"""

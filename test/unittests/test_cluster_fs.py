@@ -213,9 +213,9 @@ class TestClusterFSManager(unittest.TestCase):
     @mock.patch("crmsh.sh.cluster_shell")
     @mock.patch("crmsh.log.LoggerUtils.status_long")
     @mock.patch("logging.Logger.debug")
-    @mock.patch("crmsh.corosync.get_value")
-    def test_mkfs_ocfs2(self, mock_get_value, mock_debug, mock_status_long, mock_cluster_shell):
-        mock_get_value.return_value = "hacluster"
+    @mock.patch("crmsh.corosync.CorosyncConfig.load")
+    def test_mkfs_ocfs2(self, mock_load, mock_debug, mock_status_long, mock_cluster_shell):
+        mock_load.return_value.cluster_name = "hacluster"
         mock_status_long.return_value.__enter__ = mock.Mock()
         mock_status_long.return_value.__exit__ = mock.Mock()
         mock_cluster_shell_inst = mock.Mock()
@@ -230,10 +230,10 @@ class TestClusterFSManager(unittest.TestCase):
     @mock.patch("crmsh.sh.cluster_shell")
     @mock.patch("crmsh.log.LoggerUtils.status_long")
     @mock.patch("logging.Logger.debug")
-    @mock.patch("crmsh.corosync.get_value")
-    def test_mkfs_gfs2(self, mock_get_value, mock_debug, mock_status_long, mock_cluster_shell, mock_randomword):
+    @mock.patch("crmsh.corosync.CorosyncConfig.load")
+    def test_mkfs_gfs2(self, mock_load, mock_debug, mock_status_long, mock_cluster_shell, mock_randomword):
         mock_randomword.return_value = "exezoy"
-        mock_get_value.return_value = "hacluster"
+        mock_load.return_value.cluster_name = "hacluster"
         mock_status_long.return_value.__enter__ = mock.Mock()
         mock_status_long.return_value.__exit__ = mock.Mock()
         mock_cluster_shell_inst = mock.Mock()

@@ -26,7 +26,7 @@ try:
 except ImportError:
     import mock
 
-from crmsh import bootstrap, cibquery, network_utils
+from crmsh import bootstrap, cibquery, corosync, network_utils
 from crmsh import constants
 from crmsh import qdevice
 from crmsh import sbd
@@ -41,9 +41,9 @@ def test_profiles_cannot_override_secauth(tmp_path, caplog):
             mock.patch.object(bootstrap.corosync, "conf", return_value=str(config_file)):
         bootstrap.adjust_corosync_parameters_according_to_profiles()
 
-    config = bootstrap.corosync.ConfParser(config_file=str(config_file))
-    assert config.get("totem.secauth") == "on"
-    assert config.get("totem.token") == "5000"
+    config = bootstrap.corosync.CorosyncConfig.load(str(config_file))
+    assert config.dom["totem"]["secauth"] == "on"
+    assert config.dom["totem"]["token"] == "5000"
     assert "Ignoring profile setting corosync.totem.secauth: off: secauth is required" in caplog.text
 
 
@@ -56,8 +56,8 @@ def test_profiles_secauth_on_allowed(tmp_path, caplog):
             mock.patch.object(bootstrap.corosync, "conf", return_value=str(config_file)):
         bootstrap.adjust_corosync_parameters_according_to_profiles()
 
-    config = bootstrap.corosync.ConfParser(config_file=str(config_file))
-    assert config.get("totem.secauth") == "on"
+    config = bootstrap.corosync.CorosyncConfig.load(str(config_file))
+    assert config.dom["totem"]["secauth"] == "on"
     assert "Ignoring profile setting" not in caplog.text
 
 
@@ -70,9 +70,9 @@ def test_profiles_cannot_disable_crypto_hash(tmp_path, caplog):
             mock.patch.object(bootstrap.corosync, "conf", return_value=str(config_file)):
         bootstrap.adjust_corosync_parameters_according_to_profiles()
 
-    config = bootstrap.corosync.ConfParser(config_file=str(config_file))
-    assert config.get("totem.crypto_hash") is None
-    assert config.get("totem.token") == "5000"
+    config = bootstrap.corosync.CorosyncConfig.load(str(config_file))
+    assert "crypto_hash" not in config.dom["totem"]
+    assert config.dom["totem"]["token"] == "5000"
     assert "Ignoring profile setting corosync.totem.crypto_hash: none: message authentication is required" in caplog.text
 
 
@@ -85,8 +85,8 @@ def test_profiles_valid_crypto_hash_allowed(tmp_path, caplog):
             mock.patch.object(bootstrap.corosync, "conf", return_value=str(config_file)):
         bootstrap.adjust_corosync_parameters_according_to_profiles()
 
-    config = bootstrap.corosync.ConfParser(config_file=str(config_file))
-    assert config.get("totem.crypto_hash") == "sha256"
+    config = bootstrap.corosync.CorosyncConfig.load(str(config_file))
+    assert config.dom["totem"]["crypto_hash"] == "sha256"
     assert "Ignoring profile setting" not in caplog.text
 
 
@@ -194,12 +194,12 @@ class TestGlobalVariables(unittest.TestCase):
 
     @mock.patch('crmsh.utils.list_cluster_nodes')
     @mock.patch('crmsh.utils.check_all_nodes_reachable')
-    @mock.patch('crmsh.utils.calculate_quorate_status')
+    @mock.patch('crmsh.corosync.query_quorum_info')
     @mock.patch('crmsh.utils.package_is_installed')
     @mock.patch('crmsh.utils.fatal')
-    def test_validate_sbd_option_error_sbd_stage_no_option(self, mock_error, mock_installed, mock_quorate, mock_check_all, mock_list):
+    def test_validate_sbd_option_error_sbd_stage_no_option(self, mock_error, mock_installed, mock_quorum_info, mock_check_all, mock_list):
         mock_list.return_value = ["node1"]
-        mock_quorate.return_value = True
+        mock_quorum_info.return_value = mock.Mock(quorate=True)
         mock_installed.return_value = True
         mock_error.side_effect = SystemExit
         crmsh.options.force = False
@@ -213,13 +213,13 @@ class TestGlobalVariables(unittest.TestCase):
 
     @mock.patch('crmsh.utils.list_cluster_nodes')
     @mock.patch('crmsh.utils.check_all_nodes_reachable')
-    @mock.patch('crmsh.utils.calculate_quorate_status')
+    @mock.patch('crmsh.corosync.query_quorum_info')
     @mock.patch('crmsh.utils.package_is_installed')
     @mock.patch('crmsh.utils.fatal')
     @mock.patch('crmsh.service_manager.ServiceManager.service_is_active')
-    def test_validate_sbd_option_error_sbd_stage_service(self, mock_active, mock_error, mock_installed, mock_quorate, mock_check_all, mock_list):
+    def test_validate_sbd_option_error_sbd_stage_service(self, mock_active, mock_error, mock_installed, mock_quorum_info, mock_check_all, mock_list):
         mock_list.return_value = ["node1"]
-        mock_quorate.return_value = True
+        mock_quorum_info.return_value = mock.Mock(quorate=True)
         mock_installed.return_value = True
         mock_error.side_effect = SystemExit
         args = crmsh.bootstrap.Arguments()
@@ -232,13 +232,13 @@ class TestGlobalVariables(unittest.TestCase):
         mock_error.assert_called_once_with("Can't configure stage sbd: sbd.service already running! Please use crm option '-F' if need to redeploy")
         mock_active.assert_called_once_with("sbd.service")
 
-    @mock.patch('crmsh.utils.calculate_quorate_status')
+    @mock.patch('crmsh.corosync.query_quorum_info')
     @mock.patch('crmsh.utils.fatal')
     @mock.patch('crmsh.utils.list_cluster_nodes')
     @mock.patch('crmsh.utils.package_is_installed')
     @mock.patch('crmsh.utils.check_all_nodes_reachable')
-    def test_validate_sbd_option_error_sbd_stage(self, mock_check_all, mock_installed, mock_list, mock_fatal, mock_quorate):
-        mock_quorate.return_value = True
+    def test_validate_sbd_option_error_sbd_stage(self, mock_check_all, mock_installed, mock_list, mock_fatal, mock_quorum_info):
+        mock_quorum_info.return_value = mock.Mock(quorate=True)
         mock_fatal.side_effect = ValueError
         mock_list.return_value = ["node1", "node2"]
         mock_installed.side_effect = [True, False]
@@ -254,13 +254,13 @@ class TestGlobalVariables(unittest.TestCase):
             mock.call("sbd", "node2")
         ])
 
-    @mock.patch('crmsh.utils.calculate_quorate_status')
+    @mock.patch('crmsh.corosync.query_quorum_info')
     @mock.patch('crmsh.utils.fatal')
     @mock.patch('crmsh.utils.package_is_installed')
     @mock.patch('crmsh.utils.list_cluster_nodes')
     @mock.patch('crmsh.utils.check_all_nodes_reachable')
-    def test_validate_sbd_option_sbd_package_not_installed(self, mock_check_all, mock_list, mock_installed, mock_fatal, mock_quorate):
-        mock_quorate.return_value = True
+    def test_validate_sbd_option_sbd_package_not_installed(self, mock_check_all, mock_list, mock_installed, mock_fatal, mock_quorum_info):
+        mock_quorum_info.return_value = mock.Mock(quorate=True)
         mock_fatal.side_effect = ValueError
         mock_list.return_value = ["node1", "node2"]
         mock_installed.return_value = False
@@ -278,12 +278,12 @@ class TestGlobalVariables(unittest.TestCase):
 
     @mock.patch('crmsh.utils.list_cluster_nodes')
     @mock.patch('crmsh.utils.check_all_nodes_reachable')
-    @mock.patch('crmsh.utils.calculate_quorate_status')
+    @mock.patch('crmsh.corosync.query_quorum_info')
     @mock.patch('crmsh.utils.fatal')
     @mock.patch('crmsh.utils.package_is_installed')
     @mock.patch('crmsh.sbd.SBDUtils.verify_sbd_device')
-    def test_validate_sbd_option_fence_sbd_package_not_installed(self, mock_verify, mock_installed, mock_fatal, mock_quorate, mock_check_all, mock_list):
-        mock_quorate.return_value = True
+    def test_validate_sbd_option_fence_sbd_package_not_installed(self, mock_verify, mock_installed, mock_fatal, mock_quorum_info, mock_check_all, mock_list):
+        mock_quorum_info.return_value = mock.Mock(quorate=True)
         mock_list.return_value = ["node1"]
         mock_fatal.side_effect = ValueError
         mock_installed.side_effect = [True, False]
@@ -1409,33 +1409,33 @@ done
         mock_do_init_qdevice.assert_called_once_with(True)
 
     @mock.patch('crmsh.bootstrap.confirm')
-    @mock.patch('crmsh.corosync.is_qdevice_configured')
+    @mock.patch('crmsh.corosync.CorosyncConfig.load')
     @mock.patch('crmsh.bootstrap._setup_passwordless_ssh_for_qnetd')
     @mock.patch('crmsh.qdevice.get_node_list')
-    def test_do_init_qdevice_already_configured(self, mock_list_nodes, mock_setup_passwordless_ssh_for_qnetd, mock_is_qdevice_configured, mock_confirm):
+    def test_do_init_qdevice_already_configured(self, mock_list_nodes, mock_setup_passwordless_ssh_for_qnetd, mock_load, mock_confirm):
         bootstrap._global_variables = mock.Mock(qdevice_inst=self.qdevice_with_ip, args=mock.Mock(stage='qdevice'))
         mock_list_nodes.return_value = ["node1"]
-        mock_is_qdevice_configured.return_value = True
+        mock_load.return_value.is_qdevice_configured.return_value = True
         mock_confirm.return_value = False
         bootstrap._global_variables.qdevice_inst.start_qdevice_service = mock.Mock()
 
         bootstrap.do_init_qdevice(True)
 
         mock_list_nodes.assert_called_once_with(True)
-        mock_is_qdevice_configured.assert_called_once_with()
+        mock_load.return_value.is_qdevice_configured.assert_called_once_with()
         mock_confirm.assert_called_once_with("Qdevice is already configured - overwrite?")
         mock_setup_passwordless_ssh_for_qnetd.assert_called_once_with(["node1"])
         bootstrap._global_variables.qdevice_inst.start_qdevice_service.assert_called_once_with()
 
     @mock.patch('crmsh.bootstrap.adjust_properties')
-    @mock.patch('crmsh.corosync.is_qdevice_configured')
+    @mock.patch('crmsh.corosync.CorosyncConfig.load')
     @mock.patch('crmsh.bootstrap._setup_passwordless_ssh_for_qnetd')
     @mock.patch('crmsh.qdevice.get_node_list')
     def test_do_init_qdevice(self, mock_list_nodes, mock_setup_passwordless_ssh_for_qnetd,
-            mock_is_qdevice_configured, mock_adjust_properties):
+            mock_load, mock_adjust_properties):
         bootstrap._global_variables = mock.Mock(qdevice_inst=self.qdevice_with_ip, args=mock.Mock(stage='qdevice'))
         mock_list_nodes.return_value = ["node1"]
-        mock_is_qdevice_configured.return_value = False
+        mock_load.return_value.is_qdevice_configured.return_value = False
         self.qdevice_with_ip.set_cluster_name = mock.Mock()
         self.qdevice_with_ip.validate_and_start_qnetd = mock.Mock()
         self.qdevice_with_ip.certificate_and_config_qdevice = mock.Mock()
@@ -1444,7 +1444,7 @@ done
         bootstrap.do_init_qdevice(True)
 
         mock_list_nodes.assert_called_once_with(True)
-        mock_is_qdevice_configured.assert_called_once_with()
+        mock_load.return_value.is_qdevice_configured.assert_called_once_with()
         mock_setup_passwordless_ssh_for_qnetd.assert_called_once_with(["node1"])
         self.qdevice_with_ip.set_cluster_name.assert_called_once_with()
         self.qdevice_with_ip.validate_and_start_qnetd.assert_called_once_with()
@@ -1512,19 +1512,19 @@ done
         mock_qdevice.assert_called_once_with('qnetd-node', port=5403, ssh_user='alice', algo='ffsplit', tie_breaker='lowest', tls='on', cmds=None, mode=None, is_stage=False)
 
     @mock.patch('crmsh.qdevice.QDevice.check_qnetd_corosync_interface')
-    @mock.patch('crmsh.bootstrap.corosync.get_corosync_interfaces')
+    @mock.patch('crmsh.bootstrap.corosync.CorosyncConfig.load')
     @mock.patch('crmsh.qdevice.QDevice.check_qnetd_addr')
     @mock.patch('crmsh.bootstrap.prompt_for_string')
     @mock.patch('crmsh.utils.package_is_installed')
     @mock.patch('crmsh.bootstrap.confirm')
     def test_configure_qdevice_interactive_reprompt_on_override_decline(
-        self, mock_confirm, mock_installed, mock_prompt, mock_check_addr, mock_get_corosync, mock_check_interface
+        self, mock_confirm, mock_installed, mock_prompt, mock_check_addr, mock_load, mock_check_interface
     ):
         bootstrap._global_variables = mock.Mock(args=mock.Mock(yes_to_all=False), default_nic="eth0")
         mock_confirm.return_value = True
         mock_installed.return_value = True
         mock_prompt.side_effect = ["alice@qnetd-1", "alice@qnetd-2", 5403, "ffsplit", "lowest", "on", None]
-        mock_get_corosync.return_value = ["eth0"]
+        mock_load.return_value.local_interfaces.return_value = ["eth0"]
         mock_check_interface.side_effect = [False, True]
 
         bootstrap.configure_qdevice_interactive()
@@ -1536,19 +1536,19 @@ done
         ])
 
     @mock.patch('crmsh.qdevice.QDevice.check_qnetd_corosync_interface')
-    @mock.patch('crmsh.bootstrap.corosync.get_corosync_interfaces')
+    @mock.patch('crmsh.bootstrap.corosync.CorosyncConfig.load')
     @mock.patch('crmsh.qdevice.QDevice.check_qnetd_addr')
     @mock.patch('crmsh.bootstrap.prompt_for_string')
     @mock.patch('crmsh.utils.package_is_installed')
     @mock.patch('crmsh.bootstrap.confirm')
     def test_configure_qdevice_interactive_stage_qdevice_reprompt(
-        self, mock_confirm, mock_installed, mock_prompt, mock_check_addr, mock_get_corosync, mock_check_interface
+        self, mock_confirm, mock_installed, mock_prompt, mock_check_addr, mock_load, mock_check_interface
     ):
         bootstrap._global_variables = mock.Mock(args=mock.Mock(yes_to_all=False, stage="qdevice"), default_nic="eth0")
         mock_confirm.return_value = True
         mock_installed.return_value = True
         mock_prompt.side_effect = ["qnetd-1", "qnetd-2", 5403, "ffsplit", "lowest", "on", None]
-        mock_get_corosync.return_value = ["eth0"]
+        mock_load.return_value.local_interfaces.return_value = ["eth0"]
         mock_check_interface.side_effect = [False, True]
 
         bootstrap.configure_qdevice_interactive()
@@ -1556,32 +1556,31 @@ done
         self.assertEqual(mock_check_interface.call_count, 2)
 
     @mock.patch('crmsh.utils.fatal')
-    @mock.patch('crmsh.corosync.is_qdevice_configured')
-    def test_remove_qdevice_no_configured(self, mock_qdevice_configured, mock_error):
-        mock_qdevice_configured.return_value = False
+    @mock.patch('crmsh.corosync.CorosyncConfig.load')
+    def test_remove_qdevice_no_configured(self, mock_load, mock_error):
+        mock_load.return_value.is_qdevice_configured.return_value = False
         mock_error.side_effect = SystemExit
 
         with self.assertRaises(SystemExit):
             bootstrap.remove_qdevice()
 
-        mock_qdevice_configured.assert_called_once_with()
+        mock_load.return_value.is_qdevice_configured.assert_called_once_with()
         mock_error.assert_called_once_with("No QDevice configuration in this cluster")
 
     @mock.patch('crmsh.bootstrap.confirm')
-    @mock.patch('crmsh.corosync.is_qdevice_configured')
-    def test_remove_qdevice_not_confirmed(self, mock_qdevice_configured, mock_confirm):
-        mock_qdevice_configured.return_value = True
+    @mock.patch('crmsh.corosync.CorosyncConfig.load')
+    def test_remove_qdevice_not_confirmed(self, mock_load, mock_confirm):
+        mock_load.return_value.is_qdevice_configured.return_value = True
         mock_confirm.return_value = False
 
         bootstrap.remove_qdevice()
 
-        mock_qdevice_configured.assert_called_once_with()
+        mock_load.return_value.is_qdevice_configured.assert_called_once_with()
         mock_confirm.assert_called_once_with("Removing QDevice service and configuration from cluster: Are you sure?")
 
     @mock.patch('crmsh.sh.cluster_shell')
     @mock.patch('crmsh.bootstrap.adjust_properties')
     @mock.patch('crmsh.bootstrap.sync_path')
-    @mock.patch('crmsh.corosync.configure_two_node')
     @mock.patch('crmsh.qdevice.QDevice.remove_certification_files_on_qnetd')
     @mock.patch('crmsh.qdevice.QDevice.remove_qdevice_db')
     @mock.patch('crmsh.qdevice.QDevice.remove_qdevice_config')
@@ -1591,11 +1590,11 @@ done
     @mock.patch('crmsh.qdevice.evaluate_qdevice_quorum_effect')
     @mock.patch('crmsh.utils.check_all_nodes_reachable')
     @mock.patch('crmsh.bootstrap.confirm')
-    @mock.patch('crmsh.corosync.is_qdevice_configured')
-    def test_remove_qdevice_reload(self, mock_qdevice_configured, mock_confirm, mock_reachable, mock_evaluate,
+    @mock.patch('crmsh.corosync.CorosyncConfig.load')
+    def test_remove_qdevice_reload(self, mock_load, mock_confirm, mock_reachable, mock_evaluate,
             mock_status, mock_invoke, mock_status_long, mock_remove_config, mock_remove_db,
-            mock_remove_files, mock_config_two_node, mock_sync, mock_adjust_priority, mock_cluster_shell):
-        mock_qdevice_configured.return_value = True
+            mock_remove_files, mock_sync, mock_adjust_priority, mock_cluster_shell):
+        mock_load.return_value.is_qdevice_configured.return_value = True
         mock_confirm.return_value = True
         mock_evaluate.return_value = qdevice.QdevicePolicy.QDEVICE_RELOAD
         mock_cluster_shell_inst = mock.Mock()
@@ -1603,7 +1602,9 @@ done
 
         bootstrap.remove_qdevice()
 
-        mock_qdevice_configured.assert_called_once_with()
+        mock_load.return_value.is_qdevice_configured.assert_called_once_with()
+        mock_load.return_value.sync_two_node.assert_called_once_with()
+        mock_load.return_value.save.assert_called_once_with()
         mock_confirm.assert_called_once_with("Removing QDevice service and configuration from cluster: Are you sure?")
         mock_reachable.assert_called_once_with("removing QDevice from the cluster")
         mock_evaluate.assert_called_once_with(qdevice.QDEVICE_REMOVE)
@@ -1618,7 +1619,7 @@ done
         mock_status_long.assert_called_once_with("Removing QDevice configuration from cluster")
         mock_remove_config.assert_called_once_with()
         mock_remove_db.assert_called_once_with()
-        mock_cluster_shell_inst.get_stdout_or_raise_error.assert_called_once_with("corosync-cfgtool -R")
+        mock_cluster_shell_inst.get_stdout_or_raise_error.assert_called_once_with("corosync-cfgtool -R", None)
 
     @mock.patch('crmsh.sh.ShellUtils.get_stdout_stderr')
     @mock.patch('crmsh.log.LoggerUtils.log_only_to_file')
@@ -1711,19 +1712,21 @@ done
     @mock.patch('crmsh.service_manager.ServiceManager.service_is_active')
     def test_adjust_properties_no_service(self, mock_is_active):
         mock_is_active.return_value = False
-        bootstrap.adjust_properties()
+        bootstrap.adjust_properties(mock.Mock())
         mock_is_active.assert_called_once_with("pacemaker.service")
 
     @mock.patch('crmsh.bootstrap.adjust_priority_fencing_delay')
     @mock.patch('crmsh.bootstrap.adjust_priority_in_rsc_defaults')
     @mock.patch('crmsh.bootstrap.adjust_fencing_timeout')
     @mock.patch('crmsh.bootstrap.adjust_pcmk_delay_max')
-    @mock.patch('crmsh.utils.is_2node_cluster_without_qdevice')
     @mock.patch('crmsh.service_manager.ServiceManager.service_is_active')
-    def test_adjust_properties(self, mock_is_active, mock_2node_qdevice, mock_adj_pcmk, mock_adj_fencing, mock_adj_priority, mock_adj_fence):
+    def test_adjust_properties(self, mock_is_active, mock_adj_pcmk, mock_adj_fencing, mock_adj_priority, mock_adj_fence):
         mock_is_active.side_effect = [True, False]
-        mock_2node_qdevice.return_value = True
-        bootstrap.adjust_properties()
+        cfg = corosync.CorosyncConfig.from_template()
+        cfg.nodes.add(name="node1", addrs={0: "10.0.0.1"}, nodeid=1)
+        cfg.nodes.add(name="node2", addrs={0: "10.0.0.2"}, nodeid=2)
+        cfg.two_node = True
+        bootstrap.adjust_properties(cfg)
         mock_is_active.assert_has_calls([
             mock.call("pacemaker.service"),
             mock.call("sbd.service")
@@ -1732,6 +1735,61 @@ done
         mock_adj_fencing.assert_called_once_with()
         mock_adj_priority.assert_called_once_with(True)
         mock_adj_fence.assert_called_once_with(True)
+
+    @mock.patch('crmsh.bootstrap.logger.warning')
+    @mock.patch('crmsh.bootstrap.adjust_priority_fencing_delay')
+    @mock.patch('crmsh.bootstrap.adjust_priority_in_rsc_defaults')
+    @mock.patch('crmsh.bootstrap.adjust_fencing_timeout')
+    @mock.patch('crmsh.bootstrap.adjust_pcmk_delay_max')
+    @mock.patch('crmsh.service_manager.ServiceManager.service_is_active')
+    def test_adjust_properties_two_node_disabled_on_2node_warns(
+        self, mock_is_active, mock_adj_pcmk, mock_adj_fencing, mock_adj_priority, mock_adj_fence, mock_warn
+    ):
+        mock_is_active.side_effect = [True, False]
+        cfg = corosync.CorosyncConfig.from_template()
+        cfg.nodes.add(name="node1", addrs={0: "10.0.0.1"}, nodeid=1)
+        cfg.nodes.add(name="node2", addrs={0: "10.0.0.2"}, nodeid=2)
+        cfg.two_node = False
+        bootstrap.adjust_properties(cfg)
+        mock_warn.assert_called_once()
+        mock_adj_pcmk.assert_called_once_with(False)
+        mock_adj_priority.assert_called_once_with(False)
+        mock_adj_fence.assert_called_once_with(False)
+
+    @mock.patch('crmsh.bootstrap.logger.warning')
+    @mock.patch('crmsh.bootstrap.adjust_priority_fencing_delay')
+    @mock.patch('crmsh.bootstrap.adjust_priority_in_rsc_defaults')
+    @mock.patch('crmsh.bootstrap.adjust_fencing_timeout')
+    @mock.patch('crmsh.bootstrap.adjust_pcmk_delay_max')
+    @mock.patch('crmsh.service_manager.ServiceManager.service_is_active')
+    def test_adjust_properties_two_node_enabled_on_3node_warns(
+        self, mock_is_active, mock_adj_pcmk, mock_adj_fencing, mock_adj_priority, mock_adj_fence, mock_warn
+    ):
+        mock_is_active.side_effect = [True, False]
+        cfg = corosync.CorosyncConfig.from_template()
+        cfg.nodes.add(name="node1", addrs={0: "10.0.0.1"}, nodeid=1)
+        cfg.nodes.add(name="node2", addrs={0: "10.0.0.2"}, nodeid=2)
+        cfg.nodes.add(name="node3", addrs={0: "10.0.0.3"}, nodeid=3)
+        cfg.two_node = True
+        bootstrap.adjust_properties(cfg)
+        mock_warn.assert_called_once()
+        mock_adj_pcmk.assert_called_once_with(False)
+        mock_adj_priority.assert_called_once_with(False)
+        mock_adj_fence.assert_called_once_with(False)
+
+    @mock.patch('crmsh.utils.fatal', side_effect=ValueError("invalid two_node"))
+    @mock.patch('crmsh.service_manager.ServiceManager.service_is_active', return_value=True)
+    def test_adjust_properties_two_node_with_qdevice_aborts(self, mock_is_active, mock_fatal):
+        cfg = corosync.CorosyncConfig.from_template()
+        cfg.nodes.add(name="node1", addrs={0: "10.0.0.1"}, nodeid=1)
+        cfg.nodes.add(name="node2", addrs={0: "10.0.0.2"}, nodeid=2)
+        cfg.two_node = True
+        cfg.configure_qdevice(
+            host="qnetd", port=5403, algorithm="ffsplit", tie_breaker="lowest", tls="on"
+        )
+        with self.assertRaises(ValueError):
+            bootstrap.adjust_properties(cfg)
+        mock_fatal.assert_called_once()
 
     @mock.patch('crmsh.utils.cluster_copy_path')
     @mock.patch('crmsh.xmlutil.CrmMonXMLParser')
@@ -2153,27 +2211,22 @@ class TestValidation(unittest.TestCase):
             ])
         mock_rm_sbd.assert_called_once_with(None)
 
-    @mock.patch('crmsh.utils.get_iplist_from_name')
     @mock.patch('crmsh.network_utils.sh.cluster_shell')
-    def test_get_cluster_node_ips_fallback(self, mock_cluster_shell, mock_get_iplist):
+    def test_get_cluster_node_ips_failure(self, mock_cluster_shell):
         mock_shell_inst = mock.Mock()
         mock_cluster_shell.return_value = mock_shell_inst
         mock_shell_inst.get_rc_stdout_stderr_without_input.return_value = (1, "", "")
-        mock_get_iplist.return_value = ["10.10.10.1"]
-        self.assertEqual(["10.10.10.1"], network_utils.get_cluster_node_ips('node1'))
+        self.assertEqual([], network_utils.get_cluster_node_ips('node1'))
         mock_shell_inst.get_rc_stdout_stderr_without_input.assert_called_once_with('node1', 'ip -j addr show')
-        mock_get_iplist.assert_called_once_with('node1')
 
     @mock.patch('crmsh.network_utils.sh.cluster_shell')
-    @mock.patch('crmsh.utils.get_iplist_from_name')
-    def test_get_cluster_node_ips_success(self, mock_get_iplist, mock_cluster_shell):
+    def test_get_cluster_node_ips_success(self, mock_cluster_shell):
         mock_shell_inst = mock.Mock()
         mock_cluster_shell.return_value = mock_shell_inst
         json_out = '[{"ifname":"eth0","flags":[],"addr_info":[{"local":"10.10.10.1","prefixlen":24}]}]'
         mock_shell_inst.get_rc_stdout_stderr_without_input.return_value = (0, json_out, "")
         self.assertEqual(["10.10.10.1"], network_utils.get_cluster_node_ips('node1'))
         mock_shell_inst.get_rc_stdout_stderr_without_input.assert_called_once_with('node1', 'ip -j addr show')
-        mock_get_iplist.assert_not_called()
 
     @mock.patch('crmsh.service_manager.ServiceManager.disable_service')
     @mock.patch('crmsh.service_manager.ServiceManager.service_is_enabled')
@@ -2243,12 +2296,9 @@ class TestValidation(unittest.TestCase):
     @mock.patch.object(NodeMgmt, 'call_delnode')
     @mock.patch('crmsh.service_manager.ServiceManager.service_is_active')
     @mock.patch('crmsh.bootstrap.rm_configuration_files')
-    @mock.patch('crmsh.corosync.configure_two_node')
     @mock.patch('crmsh.bootstrap.adjust_properties')
     @mock.patch('crmsh.bootstrap.sync_path')
-    @mock.patch('crmsh.corosync.del_node_by_nodeid')
-    @mock.patch('crmsh.corosync.del_node_by_name')
-    @mock.patch('crmsh.corosync.get_values')
+    @mock.patch('crmsh.corosync.CorosyncConfig.load')
     @mock.patch('crmsh.utils.fatal')
     @mock.patch('crmsh.bootstrap.invoke')
     @mock.patch('logging.Logger.info')
@@ -2257,8 +2307,8 @@ class TestValidation(unittest.TestCase):
     @mock.patch('crmsh.utils.get_nodeid_from_name')
     @mock.patch('crmsh.xmlutil.CrmMonXMLParser')
     def test_remove_node_from_cluster_hostname(self, mock_crm_mon_parser, mock_get_nodeid, mock_get_ips, mock_stop, mock_status,
-            mock_invoke, mock_error, mock_get_values, mock_del_by_name, mock_del_by_id, mock_csync2,
-            mock_adjust_priority, mock_adjust_fence_delay, mock_rm_conf_files, mock_is_active, mock_cal_delnode, mock_firewall, mock_cluster_shell, mock_host_user_config):
+            mock_invoke, mock_error, mock_corosync_load, mock_csync2,
+            mock_adjust_priority, mock_rm_conf_files, mock_is_active, mock_cal_delnode, mock_firewall, mock_cluster_shell, mock_host_user_config):
         mock_crm_mon_parser_inst = mock.Mock()
         mock_crm_mon_parser.return_value = mock_crm_mon_parser_inst
         mock_crm_mon_parser_inst.is_node_remote.return_value = False
@@ -2266,9 +2316,10 @@ class TestValidation(unittest.TestCase):
         mock_get_ips.return_value = ["10.10.10.1"]
         mock_cal_delnode.return_value = True
         mock_invoke.side_effect = [(True, None, None)]
-        mock_get_values.return_value = ["10.10.10.1"]
-        mock_del_by_name.return_value = True
-        mock_del_by_id.return_value = True
+        mock_cfg = mock.Mock()
+        mock_corosync_load.return_value = mock_cfg
+        mock_cfg.nodes.list.return_value = [mock.Mock()]
+        mock_cfg.nodes.remove.return_value = mock.Mock()
         mock_is_active.return_value = False
         mock_firewall_inst = mock.Mock()
         mock_firewall.return_value = mock_firewall_inst
@@ -2287,10 +2338,10 @@ class TestValidation(unittest.TestCase):
             ])
         mock_stop.assert_called_once_with(remote_addr="node1")
         mock_cal_delnode.assert_called_once_with("node1")
-        mock_cluster_shell_inst.get_stdout_or_raise_error.assert_called_once_with("corosync-cfgtool -R")
+        mock_cluster_shell_inst.get_stdout_or_raise_error.assert_called_once_with("corosync-cfgtool -R", None)
         mock_error.assert_not_called()
-        mock_get_values.assert_called_once_with("nodelist.node.ring0_addr")
-        mock_del_by_name.assert_called_once_with("node1")
+        mock_cfg.nodes.remove.assert_called_once_with(name="node1")
+        mock_cfg.save.assert_called_once_with()
         mock_csync2.assert_called_once_with("/etc/corosync/corosync.conf")
 
     @mock.patch('crmsh.utils.HostUserConfig')
@@ -2299,12 +2350,9 @@ class TestValidation(unittest.TestCase):
     @mock.patch.object(NodeMgmt, 'call_delnode')
     @mock.patch('crmsh.service_manager.ServiceManager.service_is_active')
     @mock.patch('crmsh.bootstrap.rm_configuration_files')
-    @mock.patch('crmsh.corosync.configure_two_node')
     @mock.patch('crmsh.bootstrap.adjust_properties')
     @mock.patch('crmsh.bootstrap.sync_path')
-    @mock.patch('crmsh.corosync.del_node_by_nodeid')
-    @mock.patch('crmsh.corosync.del_node_by_name')
-    @mock.patch('crmsh.corosync.get_values')
+    @mock.patch('crmsh.corosync.CorosyncConfig.load')
     @mock.patch('crmsh.utils.fatal')
     @mock.patch('crmsh.bootstrap.invoke')
     @mock.patch('logging.Logger.info')
@@ -2313,8 +2361,8 @@ class TestValidation(unittest.TestCase):
     @mock.patch('crmsh.utils.get_nodeid_from_name')
     @mock.patch('crmsh.xmlutil.CrmMonXMLParser')
     def test_remove_node_from_cluster_by_nodeid(self, mock_crm_mon_parser, mock_get_nodeid, mock_get_ips, mock_stop, mock_status,
-            mock_invoke, mock_error, mock_get_values, mock_del_by_name, mock_del_by_id, mock_csync2,
-            mock_adjust_priority, mock_adjust_fence_delay, mock_rm_conf_files, mock_is_active, mock_cal_delnode, mock_firewall, mock_cluster_shell, mock_host_user_config):
+            mock_invoke, mock_error, mock_corosync_load, mock_csync2,
+            mock_adjust_priority, mock_rm_conf_files, mock_is_active, mock_cal_delnode, mock_firewall, mock_cluster_shell, mock_host_user_config):
         mock_crm_mon_parser_inst = mock.Mock()
         mock_crm_mon_parser.return_value = mock_crm_mon_parser_inst
         mock_crm_mon_parser_inst.is_node_remote.return_value = False
@@ -2322,9 +2370,10 @@ class TestValidation(unittest.TestCase):
         mock_get_ips.return_value = ["10.10.10.1"]
         mock_cal_delnode.return_value = True
         mock_invoke.side_effect = [(True, None, None)]
-        mock_get_values.return_value = ["10.10.10.1"]
-        mock_del_by_name.return_value = False
-        mock_del_by_id.return_value = True
+        mock_cfg = mock.Mock()
+        mock_corosync_load.return_value = mock_cfg
+        mock_cfg.nodes.list.return_value = [mock.Mock()]
+        mock_cfg.nodes.remove.side_effect = [None, mock.Mock()]
         mock_is_active.return_value = False
         mock_firewall_inst = mock.Mock()
         mock_firewall.return_value = mock_firewall_inst
@@ -2337,25 +2386,23 @@ class TestValidation(unittest.TestCase):
 
         mock_get_nodeid.assert_called_once_with('node1')
         mock_get_ips.assert_not_called()
-        mock_get_values.assert_called_once_with("nodelist.node.ring0_addr")
-        mock_del_by_name.assert_called_once_with("node1")
-        mock_del_by_id.assert_called_once_with("1")
+        mock_cfg.nodes.remove.assert_has_calls([
+            mock.call(name="node1"),
+            mock.call(nodeid="1"),
+        ])
+        mock_cfg.save.assert_called_once_with()
         mock_csync2.assert_called_once_with("/etc/corosync/corosync.conf")
 
     @mock.patch('crmsh.network_utils.get_cluster_node_ips')
-    @mock.patch('crmsh.corosync.del_node')
     @mock.patch('crmsh.utils.HostUserConfig')
     @mock.patch('crmsh.sh.cluster_shell')
     @mock.patch('crmsh.bootstrap.FirewallManager')
     @mock.patch.object(NodeMgmt, 'call_delnode')
     @mock.patch('crmsh.service_manager.ServiceManager.service_is_active')
     @mock.patch('crmsh.bootstrap.rm_configuration_files')
-    @mock.patch('crmsh.corosync.configure_two_node')
     @mock.patch('crmsh.bootstrap.adjust_properties')
     @mock.patch('crmsh.bootstrap.sync_path')
-    @mock.patch('crmsh.corosync.del_node_by_nodeid')
-    @mock.patch('crmsh.corosync.del_node_by_name')
-    @mock.patch('crmsh.corosync.get_values')
+    @mock.patch('crmsh.corosync.CorosyncConfig.load')
     @mock.patch('crmsh.utils.fatal')
     @mock.patch('crmsh.bootstrap.invoke')
     @mock.patch('logging.Logger.info')
@@ -2363,17 +2410,18 @@ class TestValidation(unittest.TestCase):
     @mock.patch('crmsh.utils.get_nodeid_from_name')
     @mock.patch('crmsh.xmlutil.CrmMonXMLParser')
     def test_remove_node_from_cluster_fallback_success(self, mock_crm_mon_parser, mock_get_nodeid, mock_stop, mock_status,
-            mock_invoke, mock_error, mock_get_values, mock_del_by_name, mock_del_by_id, mock_csync2,
-            mock_adjust_priority, mock_adjust_fence_delay, mock_rm_conf_files, mock_is_active, mock_cal_delnode, mock_firewall, mock_cluster_shell, mock_host_user_config,
-            mock_del_node, mock_get_ips):
+            mock_invoke, mock_error, mock_corosync_load, mock_csync2,
+            mock_adjust_priority, mock_rm_conf_files, mock_is_active, mock_cal_delnode, mock_firewall, mock_cluster_shell, mock_host_user_config,
+            mock_get_ips):
         mock_crm_mon_parser_inst = mock.Mock()
         mock_crm_mon_parser.return_value = mock_crm_mon_parser_inst
         mock_crm_mon_parser_inst.is_node_remote.return_value = False
         mock_get_nodeid.return_value = "1"
         mock_get_ips.return_value = ["10.10.10.2"]
-        mock_del_by_name.return_value = False
-        mock_del_by_id.return_value = False
-        mock_del_node.return_value = True
+        mock_cfg = mock.Mock()
+        mock_corosync_load.return_value = mock_cfg
+        mock_cfg.nodes.list.return_value = [mock.Mock()]
+        mock_cfg.nodes.remove.side_effect = [None, None, mock.Mock()]
         mock_is_active.return_value = False
         mock_firewall_inst = mock.Mock()
         mock_firewall.return_value = mock_firewall_inst
@@ -2384,27 +2432,25 @@ class TestValidation(unittest.TestCase):
         bootstrap._global_variables = mock.Mock(rm_list=['file1', 'file2'], args=mock.Mock(cluster_node='node1'))
         bootstrap.remove_node_from_cluster('node1')
 
-        mock_get_values.assert_called_once_with("nodelist.node.ring0_addr")
-        mock_del_by_name.assert_called_once_with("node1")
-        mock_del_by_id.assert_called_once_with("1")
         mock_get_ips.assert_called_once_with("node1")
-        mock_del_node.assert_called_once_with(["10.10.10.2", "node1"])
+        mock_cfg.nodes.remove.assert_has_calls([
+            mock.call(name="node1"),
+            mock.call(nodeid="1"),
+            mock.call(addrs=["10.10.10.2", "node1"]),
+        ])
+        mock_cfg.save.assert_called_once_with()
         mock_error.assert_not_called()
 
     @mock.patch('crmsh.network_utils.get_cluster_node_ips')
-    @mock.patch('crmsh.corosync.del_node')
     @mock.patch('crmsh.utils.HostUserConfig')
     @mock.patch('crmsh.sh.cluster_shell')
     @mock.patch('crmsh.bootstrap.FirewallManager')
     @mock.patch.object(NodeMgmt, 'call_delnode')
     @mock.patch('crmsh.service_manager.ServiceManager.service_is_active')
     @mock.patch('crmsh.bootstrap.rm_configuration_files')
-    @mock.patch('crmsh.corosync.configure_two_node')
     @mock.patch('crmsh.bootstrap.adjust_properties')
     @mock.patch('crmsh.bootstrap.sync_path')
-    @mock.patch('crmsh.corosync.del_node_by_nodeid')
-    @mock.patch('crmsh.corosync.del_node_by_name')
-    @mock.patch('crmsh.corosync.get_values')
+    @mock.patch('crmsh.corosync.CorosyncConfig.load')
     @mock.patch('crmsh.utils.fatal')
     @mock.patch('crmsh.bootstrap.invoke')
     @mock.patch('logging.Logger.info')
@@ -2412,26 +2458,30 @@ class TestValidation(unittest.TestCase):
     @mock.patch('crmsh.utils.get_nodeid_from_name')
     @mock.patch('crmsh.xmlutil.CrmMonXMLParser')
     def test_remove_node_from_cluster_del_node_failed(self, mock_crm_mon_parser, mock_get_nodeid, mock_stop, mock_status,
-            mock_invoke, mock_error, mock_get_values, mock_del_by_name, mock_del_by_id, mock_csync2,
-            mock_adjust_priority, mock_adjust_fence_delay, mock_rm_conf_files, mock_is_active, mock_cal_delnode, mock_firewall, mock_cluster_shell, mock_host_user_config,
-            mock_del_node, mock_get_ips):
+            mock_invoke, mock_error, mock_corosync_load, mock_csync2,
+            mock_adjust_priority, mock_rm_conf_files, mock_is_active, mock_cal_delnode, mock_firewall, mock_cluster_shell, mock_host_user_config,
+            mock_get_ips):
         mock_crm_mon_parser_inst = mock.Mock()
         mock_crm_mon_parser.return_value = mock_crm_mon_parser_inst
         mock_crm_mon_parser_inst.is_node_remote.return_value = False
         mock_get_nodeid.return_value = None
         mock_get_ips.return_value = []
-        mock_del_by_name.return_value = False
-        mock_del_node.return_value = False
+        mock_cfg = mock.Mock()
+        mock_corosync_load.return_value = mock_cfg
+        mock_cfg.nodes.list.return_value = [mock.Mock()]
+        mock_cfg.nodes.remove.return_value = None
         mock_error.side_effect = SystemExit
 
         bootstrap._global_variables = mock.Mock(rm_list=['file1', 'file2'], args=mock.Mock(cluster_node='node1'))
         with self.assertRaises(SystemExit):
             bootstrap.remove_node_from_cluster('node1')
 
-        mock_get_values.assert_called_once_with("nodelist.node.ring0_addr")
-        mock_del_by_id.assert_not_called()
         mock_get_ips.assert_called_once_with("node1")
-        mock_del_node.assert_called_once_with(["node1"])
+        mock_cfg.nodes.remove.assert_has_calls([
+            mock.call(name="node1"),
+            mock.call(addrs=["node1"]),
+        ])
+        mock_cfg.save.assert_not_called()
         mock_error.assert_called_once_with("Failed to remove node node1 from corosync configuration")
 
 
@@ -2523,3 +2573,69 @@ class TestFirewallManager(unittest.TestCase):
         firewall_manager_inst.shell.get_rc_stdout_stderr_without_input.return_value = (0, 'server1 high-availability server2', '')
         res = bootstrap.FirewallManager.firewalld_stage_finished()
         assert res is True
+
+
+class TestJoinCluster(unittest.TestCase):
+
+    def _run_join_cluster(self, mock_cfg, second_cfg=None, fatal_side_effect=None):
+        bootstrap._global_variables = mock.Mock(
+            default_ip_list=['10.10.10.2'],
+            args=mock.Mock(yes_to_all=True, use_ssh_agent=False),
+        )
+        bootstrap._global_variables.get_corosync_conf_orig.return_value = '/tmp/corosync.conf.orig'
+        load_side_effect = [mock_cfg, second_cfg or mock_cfg]
+        with mock.patch('crmsh.bootstrap.get_files_to_sync', return_value=[]), \
+                mock.patch('crmsh.bootstrap.retrieve_files'), \
+                mock.patch('crmsh.corosync.CorosyncConfig.load', side_effect=load_side_effect), \
+                mock.patch('crmsh.sh.cluster_shell'), \
+                mock.patch('shutil.copy'), \
+                mock.patch('crmsh.bootstrap.init_network'), \
+                mock.patch('crmsh.bootstrap.detect_mountpoint'), \
+                mock.patch('os.path.exists', return_value=True), \
+                mock.patch('crmsh.bootstrap.prompt_for_string', return_value='10.10.10.2'), \
+                mock.patch('crmsh.bootstrap.invoke'), \
+                mock.patch('crmsh.utils.this_node', return_value='node2'), \
+                mock.patch('crmsh.bootstrap.sync_path'), \
+                mock.patch('crmsh.corosync.reload'), \
+                mock.patch('crmsh.bootstrap.init_cluster_local'), \
+                mock.patch('crmsh.utils.get_property', return_value=None), \
+                mock.patch('crmsh.bootstrap.sync_files_to_disk'), \
+                mock.patch('crmsh.bootstrap.adjust_properties'), \
+                mock.patch('crmsh.bootstrap.ServiceManager'), \
+                mock.patch('logging.Logger.warning') as mock_warning, \
+                mock.patch('crmsh.utils.fatal', side_effect=fatal_side_effect) as mock_fatal:
+            bootstrap.join_cluster('node1', 'root')
+            return mock_warning, mock_fatal
+
+    def test_join_cluster_skips_add_when_local_node_already_configured(self):
+        first_cfg = mock.Mock()
+        first_cfg.is_qdevice_configured.return_value = False
+        first_cfg.is_ipv6 = False
+        first_cfg.links.active_linknumbers.return_value = [0]
+        first_cfg.nodes.local.return_value = bootstrap.corosync.Node(
+            nodeid=2, name='node2', addrs={0: '10.10.10.2'}
+        )
+        second_cfg = mock.Mock()
+
+        mock_warning, mock_fatal = self._run_join_cluster(first_cfg, second_cfg=second_cfg)
+
+        first_cfg.nodes.add.assert_not_called()
+        first_cfg.save.assert_not_called()
+        second_cfg.sync_two_node.assert_called_once_with()
+        second_cfg.save.assert_called_once_with()
+        mock_warning.assert_called_once()
+        mock_fatal.assert_not_called()
+
+    def test_join_cluster_fatal_on_duplicate_address(self):
+        first_cfg = mock.Mock()
+        first_cfg.is_qdevice_configured.return_value = False
+        first_cfg.is_ipv6 = False
+        first_cfg.links.active_linknumbers.return_value = [0]
+        first_cfg.nodes.local.return_value = None
+        first_cfg.nodes.add.side_effect = bootstrap.corosync.DuplicateAddressError('10.10.10.1', 2, 1)
+
+        with self.assertRaises(SystemExit):
+            self._run_join_cluster(first_cfg, fatal_side_effect=SystemExit)
+
+        first_cfg.nodes.add.assert_called_once_with(name='node2', addrs={0: '10.10.10.2'})
+        first_cfg.save.assert_not_called()

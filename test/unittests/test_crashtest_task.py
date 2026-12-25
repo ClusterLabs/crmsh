@@ -398,7 +398,7 @@ Fence timeout:     60
         mock_online_nodes.assert_called_once_with()
 
     @mock.patch('crmsh.sh.ShellUtils.get_stdout_stderr')
-    @mock.patch('crmsh.crash_test.task.crmshutils.get_iplist_from_name')
+    @mock.patch('crmsh.crash_test.task.TaskSplitBrain._get_node_corosync_ips')
     @mock.patch('crmsh.crash_test.task.Task.info')
     @mock.patch('crmsh.crash_test.utils.peer_node_list')
     def test_do_block_iptables(self, mock_peer_list, mock_info, mock_get_iplist, mock_run):
@@ -422,7 +422,7 @@ Fence timeout:     60
             ])
 
     @mock.patch('crmsh.sh.ShellUtils.get_stdout_stderr')
-    @mock.patch('crmsh.crash_test.task.crmshutils.get_iplist_from_name')
+    @mock.patch('crmsh.crash_test.task.TaskSplitBrain._get_node_corosync_ips')
     @mock.patch('crmsh.crash_test.task.Task.info')
     @mock.patch('crmsh.crash_test.utils.peer_node_list')
     def test_do_block_nft(self, mock_peer_list, mock_info, mock_get_iplist, mock_run):
@@ -450,7 +450,7 @@ Fence timeout:     60
         mock_unblock_iptables.assert_called_once_with()
 
     @mock.patch('crmsh.sh.ShellUtils.get_stdout_stderr')
-    @mock.patch('crmsh.crash_test.task.crmshutils.get_iplist_from_name')
+    @mock.patch('crmsh.crash_test.task.TaskSplitBrain._get_node_corosync_ips')
     @mock.patch('crmsh.crash_test.task.Task.info')
     def test_un_block_iptables(self, mock_info, mock_get_iplist, mock_run):
         mock_get_iplist.side_effect = [["10.10.10.1", "20.20.20.1"], ["10.10.10.2", "20.20.20.2"]]

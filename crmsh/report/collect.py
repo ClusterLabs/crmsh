@@ -34,7 +34,7 @@ def get_corosync_log() -> Optional[str]:
     corosync_log = None
     corosync_conf_path = corosync.conf()
     if os.path.exists(corosync_conf_path):
-        corosync_log = corosync.get_value("logging.logfile")
+        corosync_log = corosync.CorosyncConfig.load(corosync_conf_path).logfile
     else:
         logger.warning(f"File {corosync_conf_path} does not exist")
     return corosync_log

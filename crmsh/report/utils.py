@@ -16,7 +16,7 @@ from collections import Counter
 from typing import Optional, List, Sequence, Tuple
 
 from crmsh import utils as crmutils
-from crmsh import corosync, log, userdir, tmpfiles, config, sh
+from crmsh import log, userdir, tmpfiles, config, sh
 from crmsh.report import constants, collect, core
 from crmsh.sh import ShellUtils
 
