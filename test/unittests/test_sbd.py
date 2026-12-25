@@ -580,7 +580,7 @@ class TestSBDTimeout(unittest.TestCase):
         cfg.two_node = True
         inst = sbd.SBDTimeout(diskless_sbd=True, quiet=True, corosync_cfg=cfg)
         inst._load_configurations_from_runtime()
-        self.assertFalse(inst.two_node_without_qdevice)
+        self.assertFalse(inst.is_two_node)
 
 
 class TestSBDConfigChecker(unittest.TestCase):
@@ -1635,7 +1635,7 @@ class TestSBDConfigChecker(unittest.TestCase):
         mock_parser_instance = Mock()
         mock_CrmMonXMLParser.return_value = mock_parser_instance
         mock_parser_instance.is_resource_configured.return_value = False
-        self.instance_fix.sbd_timeout.two_node_without_qdevice = True
+        self.instance_fix.sbd_timeout.is_two_node = True
         self.instance_fix._fix_fence_sbd()
         mock_logger_info.assert_called_once_with("Configuring fence agent %s", sbd.SBDManager.SBD_RA)
         mock_run_sbd_side_effect_command.assert_has_calls([
@@ -1688,7 +1688,7 @@ class TestSBDConfigChecker(unittest.TestCase):
             {"id": "stonith-sbd", "crashdump": "false", "pcmk_delay_max": ""}
         ]
         self.instance_fix.sbd_timeout.crashdump_watchdog_timeout = 15
-        self.instance_fix.sbd_timeout.two_node_without_qdevice = True
+        self.instance_fix.sbd_timeout.is_two_node = True
 
         self.instance_fix._fix_fence_sbd_parameters()
 

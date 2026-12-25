@@ -2070,20 +2070,20 @@ def join_cluster(seed_host, remote_user):
         service_manager.disable_service("corosync-qdevice.service")
 
 
-def adjust_priority_in_rsc_defaults(is_2node_wo_qdevice):
+def adjust_priority_in_rsc_defaults(is_two_node):
     """
     Adjust priority in rsc_defaults
 
     Set priority=1 when current cluster is 2 nodes without qdevice;
     else set priority=0
     """
-    if is_2node_wo_qdevice:
+    if is_two_node:
         utils.set_property("priority", 1, property_type="rsc_defaults", conditional=True)
     else:
         utils.set_property("priority", 0, property_type="rsc_defaults")
 
 
-def adjust_priority_fencing_delay(is_2node_wo_qdevice):
+def adjust_priority_fencing_delay(is_two_node):
     """
     Adjust priority-fencing-delay
 
@@ -2092,7 +2092,7 @@ def adjust_priority_fencing_delay(is_2node_wo_qdevice):
     set priority-fencing-delay=2*pcmk_delay_max
     """
     pcmk_delay_max_value = utils.get_pcmk_delay_max_configured_value()
-    if pcmk_delay_max_value > 0 and is_2node_wo_qdevice:
+    if pcmk_delay_max_value > 0 and is_two_node:
         utils.set_property("priority-fencing-delay", 2*pcmk_delay_max_value, conditional=True)
     else:
         utils.set_property("priority-fencing-delay", 0)
@@ -2754,7 +2754,7 @@ def get_fencing_timeout_generally_expected():
     return FENCING_TIMEOUT_DEFAULT + corosync.token_and_consensus_timeout()
 
 
-def adjust_pcmk_delay_max(is_2node_wo_qdevice):
+def adjust_pcmk_delay_max(is_two_node):
     """
     For each fence agent,
     add parameter pcmk_delay_max when cluster is two-node cluster without qdevice
@@ -2764,7 +2764,7 @@ def adjust_pcmk_delay_max(is_2node_wo_qdevice):
     cib_factory.refresh()
 
     shell = sh.cluster_shell()
-    if is_2node_wo_qdevice:
+    if is_two_node:
         for res in cib_factory.fence_id_list_without_pcmk_delay():
             cmd = "crm resource param {} set pcmk_delay_max {}s".format(res, PCMK_DELAY_MAX)
             shell.get_stdout_or_raise_error(cmd)
@@ -2803,7 +2803,7 @@ def adjust_properties(corosync_cfg: corosync.CorosyncConfig):
     if not service_manager.service_is_active("pacemaker.service"):
         return
     try:
-        is_2node_wo_qdevice = corosync_cfg.is_effective_two_node()
+        is_two_node = corosync_cfg.is_effective_two_node()
     except corosync.CorosyncConfigError as e:
         utils.fatal(str(e))
     expected_two_node = corosync_cfg.expected_two_node()
@@ -2823,10 +2823,10 @@ def adjust_properties(corosync_cfg: corosync.CorosyncConfig):
     if service_manager.service_is_active(constants.SBD_SERVICE):
         sbd.SBDConfigChecker(corosync_cfg, quiet=True, fix=True).check_and_fix()
     else:
-        adjust_pcmk_delay_max(is_2node_wo_qdevice)
+        adjust_pcmk_delay_max(is_two_node)
         adjust_fencing_timeout()
-    adjust_priority_in_rsc_defaults(is_2node_wo_qdevice)
-    adjust_priority_fencing_delay(is_2node_wo_qdevice)
+    adjust_priority_in_rsc_defaults(is_two_node)
+    adjust_priority_fencing_delay(is_two_node)
 
 
 def retrieve_files(from_node: str, file_list: list, msg: str = None):

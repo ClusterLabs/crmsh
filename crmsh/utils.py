@@ -2232,14 +2232,14 @@ def get_pcmk_delay_max_configured_value() -> int:
         return 0
 
 
-def get_pcmk_delay_max(two_node_without_qdevice=False):
+def get_pcmk_delay_max(is_two_node=False):
     """
     Get value of pcmk_delay_max
     """
     configured_value = get_pcmk_delay_max_configured_value()
     if configured_value > 0:
         return configured_value
-    if ServiceManager().service_is_active("pacemaker.service") and two_node_without_qdevice:
+    if ServiceManager().service_is_active("pacemaker.service") and is_two_node:
         return constants.PCMK_DELAY_MAX
     else:
         return 0

@@ -301,7 +301,7 @@ class SBDTimeout(object):
         self.fencing_timeout = None
         self.sbd_watchdog_timeout = self.SBD_WATCHDOG_TIMEOUT_DEFAULT
         self.fencing_watchdog_timeout = None
-        self.two_node_without_qdevice = False
+        self.is_two_node = False
         self.crashdump_watchdog_timeout = None
         self.sbd_msgwait_expected = None
         self.sbd_watchdog_timeout_expected = None
@@ -477,7 +477,7 @@ class SBDTimeout(object):
         Load necessary configurations for both disk-based/disk-less sbd
         """
         try:
-            self.two_node_without_qdevice = self.corosync_cfg.is_effective_two_node()
+            self.is_two_node = self.corosync_cfg.is_effective_two_node()
         except corosync.CorosyncConfigError as e:
             logger.error("%s", e)
             raise utils.TerminateSubCommand
@@ -490,7 +490,7 @@ class SBDTimeout(object):
             device_metadata = SBDUtils.get_sbd_device_metadata(first_dev)
             self.sbd_msgwait = device_metadata.get("msgwait")
             self.sbd_watchdog_timeout = device_metadata.get("watchdog")
-            self.pcmk_delay_max = utils.get_pcmk_delay_max(self.two_node_without_qdevice)
+            self.pcmk_delay_max = utils.get_pcmk_delay_max(self.is_two_node)
             self.fence_sbd_parameters = SBDUtils.get_fence_sbd_parameters()
         else:  # disk-less
             self.disk_based = False
@@ -1456,7 +1456,7 @@ class SBDConfigChecker:
             logger.info("Configuring fence agent %s", SBDManager.SBD_RA)
             cmd = f"crm configure primitive {SBDManager.SBD_RA_ID} {SBDManager.SBD_RA}"
             _run_sbd_side_effect_command(cmd)
-            if self.sbd_timeout.two_node_without_qdevice:
+            if self.sbd_timeout.is_two_node:
                 cmd = f"crm resource param {SBDManager.SBD_RA_ID} set pcmk_delay_max {constants.PCMK_DELAY_MAX}s"
                 _run_sbd_side_effect_command(cmd)
         elif not xml_inst.is_resource_started(SBDManager.SBD_RA):
@@ -1516,13 +1516,13 @@ class SBDConfigChecker:
                 )
                 result_list.append(CheckResult.WARNING)
 
-            if self.sbd_timeout.two_node_without_qdevice and not pcmk_delay_max:
+            if self.sbd_timeout.is_two_node and not pcmk_delay_max:
                 self.sbd_timeout.logger.error(
                     "It's required that pcmk_delay_max parameter is set to %ds in resource %s for 2-node cluster without qdevice, now is not set",
                     constants.PCMK_DELAY_MAX, res_id
                 )
                 result_list.append(CheckResult.ERROR)
-            elif pcmk_delay_max and not self.sbd_timeout.two_node_without_qdevice:
+            elif pcmk_delay_max and not self.sbd_timeout.is_two_node:
                 self.sbd_timeout.logger.warning(
                     "It's recommended that pcmk_delay_max parameter should not be set in resource %s for clusters other than 2-node cluster without qdevice",
                     res_id
@@ -1545,10 +1545,10 @@ class SBDConfigChecker:
             if cmd_for_crashdump:
                 _run_sbd_side_effect_command(cmd_for_crashdump)
 
-            if self.sbd_timeout.two_node_without_qdevice and not pcmk_delay_max:
+            if self.sbd_timeout.is_two_node and not pcmk_delay_max:
                 logger.info("Setting pcmk_delay_max parameter to %ds in resource %s", constants.PCMK_DELAY_MAX, res_id)
                 cmd_for_pcmk_delay_max = f"crm resource param {res_id} set pcmk_delay_max {constants.PCMK_DELAY_MAX}s"
-            elif pcmk_delay_max and not self.sbd_timeout.two_node_without_qdevice:
+            elif pcmk_delay_max and not self.sbd_timeout.is_two_node:
                 logger.info("Removing pcmk_delay_max parameter in resource %s", res_id)
                 cmd_for_pcmk_delay_max = f"crm resource param {res_id} delete pcmk_delay_max"
             if cmd_for_pcmk_delay_max:
