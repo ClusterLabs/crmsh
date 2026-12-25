@@ -170,17 +170,19 @@ class QuorumInfo:
     total_votes: int
     quorum: int
     quorate: bool
+    two_node: bool
 
 
 def parse_quorum_status(output: str) -> QuorumInfo:
     """
     Parses the output of 'corosync-quorumtool -s' to extract
-    expected_votes, total_votes, quorum, and quorate status from Flags.
+    expected_votes, total_votes, quorum, quorate status, and 2Node flag from Flags.
     """
     expected_votes = None
     total_votes = None
     quorum = None
     quorate = None
+    two_node = False
     for line in output.splitlines():
         line = line.strip()
         if ':' not in line:
@@ -199,6 +201,7 @@ def parse_quorum_status(output: str) -> QuorumInfo:
             quorum = int(parts[0])
         elif key == 'Flags':
             quorate = 'Quorate' in parts
+            two_node = '2Node' in parts
     if expected_votes is None:
         raise ValueError("Missing 'Expected votes' in quorum status output")
     if total_votes is None:
@@ -212,6 +215,7 @@ def parse_quorum_status(output: str) -> QuorumInfo:
         total_votes=total_votes,
         quorum=quorum,
         quorate=quorate,
+        two_node=two_node,
     )
 
 
@@ -796,15 +800,17 @@ class CorosyncConfig:
             self._dom['quorum'] = {}
         self._dom['quorum']['two_node'] = 1 if enabled else 0
 
-    def sync_two_node(self, expected_votes: typing.Optional[int] = None) -> bool:
+    def expected_two_node(self, expected_votes: typing.Optional[int] = None) -> typing.Optional[bool]:
         """
-        Synchronize quorum.two_node based on configured node votes and QDevice state.
+        Determine whether quorum.two_node should be enabled based on configured
+        node votes and QDevice state.
 
         :param expected_votes: Fallback total node votes for non-nodelist (UDP multicast)
             configurations where node entries are not listed in corosync.conf.
+        :return: True/False if determinable, or None for non-nodelist configs without
+            expected_votes information.
         """
         if self.is_qdevice_configured():
-            self.two_node = False
             return False
         nodes = self.nodes.list()
         if nodes:
@@ -812,19 +818,43 @@ class CorosyncConfig:
                 (n.quorum_votes if n.quorum_votes is not None else 1)
                 for n in nodes
             )
-            need_two_node = total_node_votes == 2
-        else:
-            # Non-nodelist configuration (e.g. UDP multicast)
-            if expected_votes is not None:
-                need_two_node = expected_votes == 2
-            else:
-                raw_expected = (self._dom.get('quorum') or {}).get('expected_votes')
-                if raw_expected is not None:
-                    need_two_node = str(raw_expected) == '2'
-                else:
-                    return self.two_node
+            return total_node_votes == 2
+        if expected_votes is not None:
+            return expected_votes == 2
+        raw_expected = (self._dom.get('quorum') or {}).get('expected_votes')
+        if raw_expected is not None:
+            return str(raw_expected) == '2'
+        return None
+
+    def sync_two_node(self, expected_votes: typing.Optional[int] = None) -> bool:
+        """
+        Synchronize quorum.two_node based on configured node votes and QDevice state.
+
+        :param expected_votes: Fallback total node votes for non-nodelist (UDP multicast)
+            configurations where node entries are not listed in corosync.conf.
+        """
+        need_two_node = self.expected_two_node(expected_votes=expected_votes)
+        if need_two_node is None:
+            return self.two_node
         self.two_node = need_two_node
         return need_two_node
+
+    def is_effective_two_node(self, expected_votes: typing.Optional[int] = None) -> bool:
+        """
+        Determine whether Corosync effectively operates in two_node mode.
+
+        Raises CorosyncConfigError for invalid combinations (two_node: 1 with QDevice).
+        """
+        if self.two_node and self.is_qdevice_configured():
+            raise CorosyncConfigError(
+                f"Invalid configuration in {conf()}: quorum.two_node cannot be enabled when QDevice is configured"
+            )
+        if not self.two_node:
+            return False
+        expected = self.expected_two_node(expected_votes=expected_votes)
+        if expected is False:
+            return False
+        return True
 
     def local_interfaces(self) -> list[str]:
         """Return unique NIC names configured for Corosync on the local node."""

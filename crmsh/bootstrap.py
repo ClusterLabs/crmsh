@@ -2809,7 +2809,29 @@ def adjust_properties(corosync_cfg: corosync.CorosyncConfig):
     service_manager = ServiceManager()
     if not service_manager.service_is_active("pacemaker.service"):
         return
-    is_2node_wo_qdevice = corosync_cfg.two_node
+    expected_votes = None
+    if not corosync_cfg.nodes.list():
+        cluster_nodes = utils.list_cluster_nodes()
+        if cluster_nodes:
+            expected_votes = len(cluster_nodes)
+    try:
+        is_2node_wo_qdevice = corosync_cfg.is_effective_two_node(expected_votes=expected_votes)
+    except corosync.CorosyncConfigError as e:
+        utils.fatal(str(e))
+    expected_two_node = corosync_cfg.expected_two_node(expected_votes=expected_votes)
+    if expected_two_node is not None and corosync_cfg.two_node != expected_two_node:
+        if corosync_cfg.two_node:
+            logger.warning(
+                "quorum.two_node is enabled in %s, but total node votes is not 2; "
+                "treating cluster as non-two_node",
+                corosync.conf(),
+            )
+        else:
+            logger.warning(
+                "quorum.two_node is disabled in %s for a 2-node cluster without QDevice; "
+                "treating cluster as non-two_node",
+                corosync.conf(),
+            )
     if service_manager.service_is_active(constants.SBD_SERVICE):
         sbd.SBDConfigChecker(corosync_cfg, quiet=True, fix=True).check_and_fix()
     else:

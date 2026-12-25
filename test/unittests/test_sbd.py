@@ -2,6 +2,7 @@ import logging
 import unittest
 from unittest.mock import patch, MagicMock, call, Mock
 from crmsh.sbd import SBDUtils, SBDManager
+from crmsh import corosync
 from crmsh import utils
 from crmsh import sbd
 from crmsh import constants
@@ -551,6 +552,35 @@ class TestSBDTimeout(unittest.TestCase):
         mock_token_and_consensus_timeout.return_value = 20
         result = inst.get_fencing_timeout_expected()
         self.assertEqual(result, 80)
+
+    def test_load_configurations_from_runtime_aborts_on_two_node_with_qdevice(self):
+        cfg = corosync.CorosyncConfig.from_template()
+        cfg.nodes.add(name="node1", addrs={0: "10.0.0.1"}, nodeid=1)
+        cfg.nodes.add(name="node2", addrs={0: "10.0.0.2"}, nodeid=2)
+        cfg.two_node = True
+        cfg.configure_qdevice(
+            host="qnetd", port=5403, algorithm="ffsplit", tie_breaker="lowest", tls="on"
+        )
+        inst = sbd.SBDTimeout(diskless_sbd=True, quiet=True, corosync_cfg=cfg)
+        with self.assertRaises(utils.TerminateSubCommand):
+            inst._load_configurations_from_runtime()
+
+    @patch('crmsh.sbd.SBDTimeout.get_sbd_systemd_start_timeout_expected', return_value=10)
+    @patch('crmsh.sbd.SBDUtils.get_sbd_value_from_config', return_value="no")
+    @patch('crmsh.utils.detect_virt', return_value=False)
+    @patch('crmsh.sbd.SBDTimeout.get_fencing_watchdog_timeout_expected', return_value=10)
+    @patch('crmsh.sbd.SBDTimeout.get_sbd_watchdog_timeout', return_value=5)
+    @patch('crmsh.sbd.SBDUtils.get_sbd_device_from_config', return_value=[])
+    @patch('crmsh.sbd.SBDUtils.get_crashdump_watchdog_timeout', return_value=0)
+    def test_load_configurations_from_runtime_uses_effective_two_node(self, *_mocks):
+        cfg = corosync.CorosyncConfig.from_template()
+        cfg.nodes.add(name="node1", addrs={0: "10.0.0.1"}, nodeid=1)
+        cfg.nodes.add(name="node2", addrs={0: "10.0.0.2"}, nodeid=2)
+        cfg.nodes.add(name="node3", addrs={0: "10.0.0.3"}, nodeid=3)
+        cfg.two_node = True
+        inst = sbd.SBDTimeout(diskless_sbd=True, quiet=True, corosync_cfg=cfg)
+        inst._load_configurations_from_runtime()
+        self.assertFalse(inst.two_node_without_qdevice)
 
 
 class TestSBDConfigChecker(unittest.TestCase):

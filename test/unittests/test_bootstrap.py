@@ -26,7 +26,7 @@ try:
 except ImportError:
     import mock
 
-from crmsh import bootstrap, cibquery, network_utils
+from crmsh import bootstrap, cibquery, corosync, network_utils
 from crmsh import constants
 from crmsh import qdevice
 from crmsh import sbd
@@ -1722,8 +1722,11 @@ done
     @mock.patch('crmsh.service_manager.ServiceManager.service_is_active')
     def test_adjust_properties(self, mock_is_active, mock_adj_pcmk, mock_adj_fencing, mock_adj_priority, mock_adj_fence):
         mock_is_active.side_effect = [True, False]
-        mock_cfg = mock.Mock(two_node=True)
-        bootstrap.adjust_properties(mock_cfg)
+        cfg = corosync.CorosyncConfig.from_template()
+        cfg.nodes.add(name="node1", addrs={0: "10.0.0.1"}, nodeid=1)
+        cfg.nodes.add(name="node2", addrs={0: "10.0.0.2"}, nodeid=2)
+        cfg.two_node = True
+        bootstrap.adjust_properties(cfg)
         mock_is_active.assert_has_calls([
             mock.call("pacemaker.service"),
             mock.call("sbd.service")
@@ -1732,6 +1735,61 @@ done
         mock_adj_fencing.assert_called_once_with()
         mock_adj_priority.assert_called_once_with(True)
         mock_adj_fence.assert_called_once_with(True)
+
+    @mock.patch('crmsh.bootstrap.logger.warning')
+    @mock.patch('crmsh.bootstrap.adjust_priority_fencing_delay')
+    @mock.patch('crmsh.bootstrap.adjust_priority_in_rsc_defaults')
+    @mock.patch('crmsh.bootstrap.adjust_fencing_timeout')
+    @mock.patch('crmsh.bootstrap.adjust_pcmk_delay_max')
+    @mock.patch('crmsh.service_manager.ServiceManager.service_is_active')
+    def test_adjust_properties_two_node_disabled_on_2node_warns(
+        self, mock_is_active, mock_adj_pcmk, mock_adj_fencing, mock_adj_priority, mock_adj_fence, mock_warn
+    ):
+        mock_is_active.side_effect = [True, False]
+        cfg = corosync.CorosyncConfig.from_template()
+        cfg.nodes.add(name="node1", addrs={0: "10.0.0.1"}, nodeid=1)
+        cfg.nodes.add(name="node2", addrs={0: "10.0.0.2"}, nodeid=2)
+        cfg.two_node = False
+        bootstrap.adjust_properties(cfg)
+        mock_warn.assert_called_once()
+        mock_adj_pcmk.assert_called_once_with(False)
+        mock_adj_priority.assert_called_once_with(False)
+        mock_adj_fence.assert_called_once_with(False)
+
+    @mock.patch('crmsh.bootstrap.logger.warning')
+    @mock.patch('crmsh.bootstrap.adjust_priority_fencing_delay')
+    @mock.patch('crmsh.bootstrap.adjust_priority_in_rsc_defaults')
+    @mock.patch('crmsh.bootstrap.adjust_fencing_timeout')
+    @mock.patch('crmsh.bootstrap.adjust_pcmk_delay_max')
+    @mock.patch('crmsh.service_manager.ServiceManager.service_is_active')
+    def test_adjust_properties_two_node_enabled_on_3node_warns(
+        self, mock_is_active, mock_adj_pcmk, mock_adj_fencing, mock_adj_priority, mock_adj_fence, mock_warn
+    ):
+        mock_is_active.side_effect = [True, False]
+        cfg = corosync.CorosyncConfig.from_template()
+        cfg.nodes.add(name="node1", addrs={0: "10.0.0.1"}, nodeid=1)
+        cfg.nodes.add(name="node2", addrs={0: "10.0.0.2"}, nodeid=2)
+        cfg.nodes.add(name="node3", addrs={0: "10.0.0.3"}, nodeid=3)
+        cfg.two_node = True
+        bootstrap.adjust_properties(cfg)
+        mock_warn.assert_called_once()
+        mock_adj_pcmk.assert_called_once_with(False)
+        mock_adj_priority.assert_called_once_with(False)
+        mock_adj_fence.assert_called_once_with(False)
+
+    @mock.patch('crmsh.utils.fatal', side_effect=ValueError("invalid two_node"))
+    @mock.patch('crmsh.service_manager.ServiceManager.service_is_active', return_value=True)
+    def test_adjust_properties_two_node_with_qdevice_aborts(self, mock_is_active, mock_fatal):
+        cfg = corosync.CorosyncConfig.from_template()
+        cfg.nodes.add(name="node1", addrs={0: "10.0.0.1"}, nodeid=1)
+        cfg.nodes.add(name="node2", addrs={0: "10.0.0.2"}, nodeid=2)
+        cfg.two_node = True
+        cfg.configure_qdevice(
+            host="qnetd", port=5403, algorithm="ffsplit", tie_breaker="lowest", tls="on"
+        )
+        with self.assertRaises(ValueError):
+            bootstrap.adjust_properties(cfg)
+        mock_fatal.assert_called_once()
 
     @mock.patch('crmsh.utils.cluster_copy_path')
     @mock.patch('crmsh.xmlutil.CrmMonXMLParser')

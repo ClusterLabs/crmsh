@@ -1048,8 +1048,90 @@ Quorum:           1
 Flags:            2Node Quorate WaitForAll
     """
     info = corosync.query_quorum_info()
-    assert info == corosync.QuorumInfo(expected_votes=2, total_votes=1, quorum=1, quorate=True)
+    assert info == corosync.QuorumInfo(
+        expected_votes=2, total_votes=1, quorum=1, quorate=True, two_node=True
+    )
     mock_run.assert_called_once_with("corosync-quorumtool -s", None, success_exit_status={0, 2})
+
+
+def test_parse_quorum_status_non_two_node():
+    output = """
+Votequorum information
+----------------------
+Expected votes:   3
+Total votes:      3
+Quorum:           2
+Flags:            Quorate
+    """
+    info = corosync.parse_quorum_status(output)
+    assert info == corosync.QuorumInfo(
+        expected_votes=3, total_votes=3, quorum=2, quorate=True, two_node=False
+    )
+
+
+def test_is_effective_two_node_cases():
+    # Normal 2-node cluster without QDevice, two_node: 1
+    cfg = _make_corosync_cfg([
+        {"name": "node1", "nodeid": "1", "ring0_addr": "10.0.0.1"},
+        {"name": "node2", "nodeid": "2", "ring0_addr": "10.0.0.2"},
+    ])
+    cfg.two_node = True
+    assert cfg.expected_two_node() is True
+    assert cfg.is_effective_two_node() is True
+
+    # Case 1: two_node: 0 in a 2-node cluster without QDevice -> safe majority semantics (False)
+    cfg.two_node = False
+    assert cfg.expected_two_node() is True
+    assert cfg.is_effective_two_node() is False
+
+    # Case 2: two_node: 1 in a 1-node cluster -> False
+    cfg_1node = _make_corosync_cfg([
+        {"name": "node1", "nodeid": "1", "ring0_addr": "10.0.0.1"},
+    ])
+    cfg_1node.two_node = True
+    assert cfg_1node.expected_two_node() is False
+    assert cfg_1node.is_effective_two_node() is False
+
+    # Case 3: two_node: 1 in a 3-node cluster -> ignored by corosync (False)
+    cfg_3node = _make_corosync_cfg([
+        {"name": "node1", "nodeid": "1", "ring0_addr": "10.0.0.1"},
+        {"name": "node2", "nodeid": "2", "ring0_addr": "10.0.0.2"},
+        {"name": "node3", "nodeid": "3", "ring0_addr": "10.0.0.3"},
+    ])
+    cfg_3node.two_node = True
+    assert cfg_3node.expected_two_node() is False
+    assert cfg_3node.is_effective_two_node() is False
+
+    # Case 4: two_node: 1 with QDevice configured -> invalid combination (raises CorosyncConfigError)
+    cfg.two_node = True
+    cfg.configure_qdevice(
+        host="qnetd", port=5403, algorithm="ffsplit", tie_breaker="lowest", tls="on"
+    )
+    assert cfg.expected_two_node() is False
+    with pytest.raises(corosync.CorosyncConfigError, match="QDevice"):
+        cfg.is_effective_two_node()
+
+
+def test_is_effective_two_node_non_nodelist():
+    cfg = corosync.CorosyncConfig.from_string(
+        "totem {\n"
+        "    version: 2\n"
+        "    transport: udp\n"
+        "}\n"
+        "quorum {\n"
+        "    provider: corosync_votequorum\n"
+        "    two_node: 1\n"
+        "}\n"
+    )
+    # Indeterminate without expected_votes -> trusts two_node: 1
+    assert cfg.expected_two_node() is None
+    assert cfg.is_effective_two_node() is True
+    # Explicit expected_votes=3 overrides to False
+    assert cfg.expected_two_node(expected_votes=3) is False
+    assert cfg.is_effective_two_node(expected_votes=3) is False
+    # Explicit expected_votes=2 confirms True
+    assert cfg.expected_two_node(expected_votes=2) is True
+    assert cfg.is_effective_two_node(expected_votes=2) is True
 
 
 @mock.patch("crmsh.sh.ShellUtils.get_stdout")

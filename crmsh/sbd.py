@@ -476,7 +476,18 @@ class SBDTimeout(object):
         """
         Load necessary configurations for both disk-based/disk-less sbd
         """
-        self.two_node_without_qdevice = self.corosync_cfg.two_node
+        expected_votes = None
+        if not self.corosync_cfg.nodes.list():
+            cluster_nodes = utils.list_cluster_nodes()
+            if cluster_nodes:
+                expected_votes = len(cluster_nodes)
+        try:
+            self.two_node_without_qdevice = self.corosync_cfg.is_effective_two_node(
+                expected_votes=expected_votes,
+            )
+        except corosync.CorosyncConfigError as e:
+            logger.error("%s", e)
+            raise utils.TerminateSubCommand
         self.crashdump_watchdog_timeout = SBDUtils.get_crashdump_watchdog_timeout()
         dev_list = SBDUtils.get_sbd_device_from_config()
         self.sbd_devices = dev_list
