@@ -476,15 +476,8 @@ class SBDTimeout(object):
         """
         Load necessary configurations for both disk-based/disk-less sbd
         """
-        expected_votes = None
-        if not self.corosync_cfg.nodes.list():
-            cluster_nodes = utils.list_cluster_nodes()
-            if cluster_nodes:
-                expected_votes = len(cluster_nodes)
         try:
-            self.two_node_without_qdevice = self.corosync_cfg.is_effective_two_node(
-                expected_votes=expected_votes,
-            )
+            self.two_node_without_qdevice = self.corosync_cfg.is_effective_two_node()
         except corosync.CorosyncConfigError as e:
             logger.error("%s", e)
             raise utils.TerminateSubCommand

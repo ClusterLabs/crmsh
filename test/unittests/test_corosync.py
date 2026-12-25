@@ -974,7 +974,7 @@ class TestCorosyncConfigAndNodeManager(unittest.TestCase):
             "    two_node: 1\n"
             "}\n"
         )
-        # Without nodelist, expected_votes arg, or quorum.expected_votes, preserve two_node
+        # Without nodelist or quorum.expected_votes, preserve two_node
         self.assertTrue(cfg.sync_two_node())
         self.assertTrue(cfg.two_node)
 
@@ -990,15 +990,9 @@ class TestCorosyncConfigAndNodeManager(unittest.TestCase):
         self.assertFalse(cfg.sync_two_node())
         self.assertFalse(cfg.two_node)
 
-        # Removing QDevice with expected_votes=2 restores two_node
+        # Removing QDevice without quorum.expected_votes preserves two_node
         cfg.remove_qdevice()
-        self.assertTrue(cfg.sync_two_node(expected_votes=2))
-        self.assertTrue(cfg.two_node)
-
-        # Explicit expected_votes != 2 disables two_node
-        self.assertFalse(cfg.sync_two_node(expected_votes=3))
-        self.assertFalse(cfg.two_node)
-        self.assertFalse(cfg.sync_two_node(expected_votes=1))
+        self.assertFalse(cfg.sync_two_node())
         self.assertFalse(cfg.two_node)
 
         # Falls back to quorum.expected_votes in corosync.conf when present
@@ -1006,6 +1000,9 @@ class TestCorosyncConfigAndNodeManager(unittest.TestCase):
         self.assertTrue(cfg.sync_two_node())
         self.assertTrue(cfg.two_node)
         cfg.dom["quorum"]["expected_votes"] = 3
+        self.assertFalse(cfg.sync_two_node())
+        self.assertFalse(cfg.two_node)
+        cfg.dom["quorum"]["expected_votes"] = 1
         self.assertFalse(cfg.sync_two_node())
         self.assertFalse(cfg.two_node)
 
@@ -1123,15 +1120,17 @@ def test_is_effective_two_node_non_nodelist():
         "    two_node: 1\n"
         "}\n"
     )
-    # Indeterminate without expected_votes -> trusts two_node: 1
+    # Indeterminate without quorum.expected_votes -> trusts two_node: 1
     assert cfg.expected_two_node() is None
     assert cfg.is_effective_two_node() is True
-    # Explicit expected_votes=3 overrides to False
-    assert cfg.expected_two_node(expected_votes=3) is False
-    assert cfg.is_effective_two_node(expected_votes=3) is False
-    # Explicit expected_votes=2 confirms True
-    assert cfg.expected_two_node(expected_votes=2) is True
-    assert cfg.is_effective_two_node(expected_votes=2) is True
+    # quorum.expected_votes=3 overrides to False
+    cfg.dom["quorum"]["expected_votes"] = 3
+    assert cfg.expected_two_node() is False
+    assert cfg.is_effective_two_node() is False
+    # quorum.expected_votes=2 confirms True
+    cfg.dom["quorum"]["expected_votes"] = 2
+    assert cfg.expected_two_node() is True
+    assert cfg.is_effective_two_node() is True
 
 
 @mock.patch("crmsh.sh.ShellUtils.get_stdout")

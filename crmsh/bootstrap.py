@@ -2170,10 +2170,7 @@ def remove_node_from_cluster(node, dead_node=False):
             removed = cfg.nodes.remove(addrs=node_ips)
         if removed is None:
             utils.fatal("Failed to remove node {} from corosync configuration".format(node))
-        cfg.sync_two_node()
-    else:
-        remaining = utils.list_cluster_nodes()
-        cfg.sync_two_node(expected_votes=len(remaining) if remaining is not None else None)
+    cfg.sync_two_node()
     cfg.save()
 
     logger.info("Propagating configuration changes across the remaining nodes")
@@ -2428,11 +2425,7 @@ def do_remove_qdevice(qdevice_reload_policy: qdevice.QdevicePolicy) -> None:
         qdevice.QDevice.remove_qdevice_config()
         qdevice.QDevice.remove_qdevice_db()
         cfg = corosync.CorosyncConfig.load()
-        if cfg.nodes.list():
-            cfg.sync_two_node()
-        else:
-            remaining = utils.list_cluster_nodes()
-            cfg.sync_two_node(expected_votes=len(remaining) if remaining is not None else None)
+        cfg.sync_two_node()
         cfg.save()
         sync_path(corosync.conf())
     if qdevice_reload_policy == qdevice.QdevicePolicy.QDEVICE_RELOAD:
@@ -2809,16 +2802,11 @@ def adjust_properties(corosync_cfg: corosync.CorosyncConfig):
     service_manager = ServiceManager()
     if not service_manager.service_is_active("pacemaker.service"):
         return
-    expected_votes = None
-    if not corosync_cfg.nodes.list():
-        cluster_nodes = utils.list_cluster_nodes()
-        if cluster_nodes:
-            expected_votes = len(cluster_nodes)
     try:
-        is_2node_wo_qdevice = corosync_cfg.is_effective_two_node(expected_votes=expected_votes)
+        is_2node_wo_qdevice = corosync_cfg.is_effective_two_node()
     except corosync.CorosyncConfigError as e:
         utils.fatal(str(e))
-    expected_two_node = corosync_cfg.expected_two_node(expected_votes=expected_votes)
+    expected_two_node = corosync_cfg.expected_two_node()
     if expected_two_node is not None and corosync_cfg.two_node != expected_two_node:
         if corosync_cfg.two_node:
             logger.warning(
