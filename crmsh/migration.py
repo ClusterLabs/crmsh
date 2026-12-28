@@ -382,26 +382,45 @@ def _check_unsupported_corosync_transport(handler: CheckResultHandler, dom):
     )
 
 
+def _resolve_corosync_crypto(totem) -> tuple[str, str]:
+    secauth_on = totem.get('secauth') == 'on'
+    effective_cipher = totem.get('crypto_cipher', 'aes256' if secauth_on else 'none')
+    effective_hash = totem.get('crypto_hash', 'sha256' if secauth_on else 'none')
+    return effective_cipher, effective_hash
+
+
 def _check_corosync_crypto(handler: CheckResultHandler, dom):
     totem = dom['totem']
-    if totem.get('secauth') != 'on':
+    effective_cipher, effective_hash = _resolve_corosync_crypto(totem)
+    if effective_cipher != 'none' and effective_hash == 'none':
         handler.handle_problem(
             True, False, handler.LEVEL_ERROR,
-            '"totem.secauth: off" is unsupported in corosync 3.', [],
+            'Invalid corosync crypto configuration: crypto_cipher requires a crypto_hash.', [],
         )
-    if 'crypto_hash' in totem or 'crypto_cipher' in totem:
+    elif effective_hash == 'none':
+        if totem.get('crypto_hash') == 'none':
+            msg = '"totem.crypto_hash: none" is unsupported in corosync 3.'
+        else:
+            secauth = totem.get('secauth', 'off')
+            msg = f'"totem.secauth: {secauth}" is unsupported in corosync 3.'
+        handler.handle_problem(
+            True, False, handler.LEVEL_ERROR,
+            msg, [],
+        )
+    elif effective_hash in {'md5', 'sha1'}:
         handler.handle_problem(
             True, False, handler.LEVEL_WARN,
-            'Setting crypto_hash and crypto_cipher are not recommended in corosync 3.', [
-                'Corosync 3 uses default cryptographic algorithms. Explicit crypto_hash and crypto_cipher settings should be removed.',
+            f'Corosync crypto_hash "{effective_hash}" is weak and deprecated.', [
+                'Use Corosync 3 default cryptographic algorithms (sha256) by removing explicit crypto_hash and enabling secauth.',
             ],
         )
-    authkey_path = totem.get('keyfile', corosync.COROSYNC_AUTH)
-    if not os.path.exists(authkey_path):
-        handler.handle_problem(
-            True, False, handler.LEVEL_ERROR,
-            f'Corosync authkey file "{authkey_path}" does not exist.', [],
-        )
+    if 'key' not in totem:
+        authkey_path = totem.get('keyfile', corosync.COROSYNC_AUTH)
+        if not os.path.exists(authkey_path):
+            handler.handle_problem(
+                True, False, handler.LEVEL_ERROR,
+                f'Corosync authkey file "{authkey_path}" does not exist.', [],
+            )
 
 
 def migrate_corosync_authkey(authkey_path: str, local: bool):
@@ -455,8 +474,9 @@ def migrate_corosync_conf(local: bool):
                     pass
                 case prun.PRunError() as e:
                     logger.error("Failed to copy %s to host %s: %s", os.path.basename(conf_path), host, e)
-    authkey_path = config['totem'].get('keyfile', corosync.COROSYNC_AUTH)
-    migrate_corosync_authkey(authkey_path, local=local)
+    if 'key' not in config['totem']:
+        authkey_path = config['totem'].get('keyfile', corosync.COROSYNC_AUTH)
+        migrate_corosync_authkey(authkey_path, local=local)
 
 
 def migrate_corosync_conf_impl(config):
@@ -566,13 +586,14 @@ class _BindnetaddrFixer:
 
 def migrate_crypto(dom):
     totem = dom['totem']
+    _, effective_hash = _resolve_corosync_crypto(totem)
+    if effective_hash not in {'none', 'md5', 'sha1'}:
+        return
     if totem.get('secauth') != 'on':
         totem['secauth'] = 'on'
         logger.info('Enable totem.secauth.')
     if totem.pop('crypto_hash', None) is not None:
         logger.info('Remove totem.crypto_hash.')
-    if totem.pop('crypto_cipher', None) is not None:
-        logger.info('Remove totem.crypto_cipher.')
 
 
 def migrate_rrp(dom):

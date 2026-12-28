@@ -294,15 +294,58 @@ class TestCheckCorosyncCrypto(unittest.TestCase):
         )
 
     @mock.patch('os.path.exists')
-    def test_crypto_hash_and_cipher_present(self, mock_exists):
+    def test_valid_explicit_crypto_without_secauth(self, mock_exists):
         mock_exists.return_value = True
-        dom = {'totem': {'secauth': 'on', 'crypto_hash': 'sha256', 'crypto_cipher': 'aes256'}}
+        dom = {'totem': {'crypto_hash': 'sha256', 'crypto_cipher': 'aes256'}}
+        migration._check_corosync_crypto(self.handler, dom)
+        self.handler.handle_problem.assert_not_called()
+
+    @mock.patch('os.path.exists')
+    def test_valid_auth_only_config(self, mock_exists):
+        mock_exists.return_value = True
+        dom = {'totem': {'secauth': 'on', 'crypto_cipher': 'none'}}
+        migration._check_corosync_crypto(self.handler, dom)
+        self.handler.handle_problem.assert_not_called()
+
+    @mock.patch('os.path.exists')
+    def test_secauth_on_overridden_by_crypto_hash_none(self, mock_exists):
+        mock_exists.return_value = True
+        dom = {'totem': {'secauth': 'on', 'crypto_hash': 'none', 'crypto_cipher': 'none'}}
+        migration._check_corosync_crypto(self.handler, dom)
+        self.handler.handle_problem.assert_called_once_with(
+            True, False, self.handler.LEVEL_ERROR,
+            '"totem.crypto_hash: none" is unsupported in corosync 3.',
+            [],
+        )
+
+    @mock.patch('os.path.exists')
+    def test_invalid_cipher_without_hash(self, mock_exists):
+        mock_exists.return_value = True
+        dom = {'totem': {'secauth': 'on', 'crypto_hash': 'none'}}
+        migration._check_corosync_crypto(self.handler, dom)
+        self.handler.handle_problem.assert_called_once_with(
+            True, False, self.handler.LEVEL_ERROR,
+            'Invalid corosync crypto configuration: crypto_cipher requires a crypto_hash.',
+            [],
+        )
+
+    @mock.patch('os.path.exists')
+    def test_weak_crypto_hash(self, mock_exists):
+        mock_exists.return_value = True
+        dom = {'totem': {'crypto_hash': 'sha1', 'crypto_cipher': 'aes256'}}
         migration._check_corosync_crypto(self.handler, dom)
         self.handler.handle_problem.assert_called_once_with(
             True, False, self.handler.LEVEL_WARN,
-            'Setting crypto_hash and crypto_cipher are not recommended in corosync 3.',
-            ['Corosync 3 uses default cryptographic algorithms. Explicit crypto_hash and crypto_cipher settings should be removed.'],
+            'Corosync crypto_hash "sha1" is weak and deprecated.',
+            ['Use Corosync 3 default cryptographic algorithms (sha256) by removing explicit crypto_hash and enabling secauth.'],
         )
+
+    @mock.patch('os.path.exists')
+    def test_inline_key_skips_authkey_file_check(self, mock_exists):
+        dom = {'totem': {'secauth': 'on', 'key': 'secret'}}
+        migration._check_corosync_crypto(self.handler, dom)
+        mock_exists.assert_not_called()
+        self.handler.handle_problem.assert_not_called()
 
     @mock.patch('os.path.exists')
     def test_authkey_missing_default_path(self, mock_exists):
@@ -330,13 +373,23 @@ class TestCheckCorosyncCrypto(unittest.TestCase):
 
 
 class TestMigrateCrypto(unittest.TestCase):
-    def test_enable_secauth_and_remove_crypto_settings(self):
+    def test_enable_secauth_and_remove_weak_crypto_hash(self):
         dom = {'totem': {'secauth': 'off', 'crypto_hash': 'sha1', 'crypto_cipher': 'aes256'}}
         migration.migrate_crypto(dom)
-        self.assertEqual(dom['totem'], {'secauth': 'on'})
+        self.assertEqual(dom['totem'], {'secauth': 'on', 'crypto_cipher': 'aes256'})
 
-    def test_missing_secauth_adds_on(self):
-        dom = {'totem': {'crypto_hash': 'sha256'}}
+    def test_valid_explicit_crypto_untouched(self):
+        dom = {'totem': {'crypto_hash': 'sha256', 'crypto_cipher': 'aes256'}}
+        migration.migrate_crypto(dom)
+        self.assertEqual(dom['totem'], {'crypto_hash': 'sha256', 'crypto_cipher': 'aes256'})
+
+    def test_auth_only_untouched(self):
+        dom = {'totem': {'secauth': 'on', 'crypto_cipher': 'none'}}
+        migration.migrate_crypto(dom)
+        self.assertEqual(dom['totem'], {'secauth': 'on', 'crypto_cipher': 'none'})
+
+    def test_crypto_hash_none_removed(self):
+        dom = {'totem': {'secauth': 'on', 'crypto_hash': 'none'}}
         migration.migrate_crypto(dom)
         self.assertEqual(dom['totem'], {'secauth': 'on'})
 
