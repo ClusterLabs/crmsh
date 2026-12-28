@@ -6,6 +6,7 @@
 import subprocess
 import unittest
 from unittest import mock
+from crmsh import corosync
 from crmsh import corosync_healthcheck
 
 
@@ -82,21 +83,21 @@ Membership information
          0          1            Qdevice"""
 
     def test_parse_quorum_status_success(self):
-        info = corosync_healthcheck._parse_quorum_status(self.valid_output)
+        info = corosync.parse_quorum_status(self.valid_output)
         self.assertEqual(info.expected_votes, 3)
         self.assertEqual(info.total_votes, 3)
         self.assertEqual(info.quorum, 2)
         self.assertTrue(info.quorate)
 
     def test_parse_quorum_status_not_quorate(self):
-        info = corosync_healthcheck._parse_quorum_status(self.not_quorate_output)
+        info = corosync.parse_quorum_status(self.not_quorate_output)
         self.assertEqual(info.expected_votes, 3)
         self.assertEqual(info.total_votes, 1)
         self.assertEqual(info.quorum, 2)
         self.assertFalse(info.quorate)
 
     def test_parse_quorum_status_activity_blocked(self):
-        info = corosync_healthcheck._parse_quorum_status(self.blocked_output)
+        info = corosync.parse_quorum_status(self.blocked_output)
         self.assertEqual(info.expected_votes, 3)
         self.assertEqual(info.total_votes, 2)
         self.assertEqual(info.quorum, 2)
@@ -124,7 +125,7 @@ Membership information
 ----------------------
     Nodeid      Votes Name
          1          1 ha-3-1 (local)"""
-        info = corosync_healthcheck._parse_quorum_status(output)
+        info = corosync.parse_quorum_status(output)
         self.assertEqual(info.expected_votes, 2)
         self.assertEqual(info.total_votes, 1)
         self.assertEqual(info.quorum, 2)
@@ -138,7 +139,7 @@ Total votes:      3
 Quorum:           2
 Flags:            Quorate"""
         with self.assertRaises(ValueError) as excinfo:
-            corosync_healthcheck._parse_quorum_status(output)
+            corosync.parse_quorum_status(output)
         self.assertIn("Missing 'Expected votes'", str(excinfo.exception))
 
     def test_parse_quorum_status_missing_total_votes(self):
@@ -149,7 +150,7 @@ Highest expected: 3
 Quorum:           2
 Flags:            Quorate"""
         with self.assertRaises(ValueError) as excinfo:
-            corosync_healthcheck._parse_quorum_status(output)
+            corosync.parse_quorum_status(output)
         self.assertIn("Missing 'Total votes'", str(excinfo.exception))
 
     def test_parse_quorum_status_missing_quorum(self):
@@ -160,7 +161,7 @@ Highest expected: 3
 Total votes:      3
 Flags:            Quorate"""
         with self.assertRaises(ValueError) as excinfo:
-            corosync_healthcheck._parse_quorum_status(output)
+            corosync.parse_quorum_status(output)
         self.assertIn("Missing 'Quorum'", str(excinfo.exception))
 
     def test_parse_quorum_status_missing_flags(self):
@@ -171,7 +172,7 @@ Highest expected: 3
 Total votes:      3
 Quorum:           2"""
         with self.assertRaises(ValueError) as excinfo:
-            corosync_healthcheck._parse_quorum_status(output)
+            corosync.parse_quorum_status(output)
         self.assertIn("Missing 'Flags'", str(excinfo.exception))
 
     def test_parse_quorum_status_invalid_int(self):
@@ -183,12 +184,12 @@ Total votes:      3
 Quorum:           2
 Flags:            Quorate"""
         with self.assertRaises(ValueError):
-            corosync_healthcheck._parse_quorum_status(output)
+            corosync.parse_quorum_status(output)
 
 
 class TestCheckQuorumStatus(unittest.TestCase):
     @mock.patch("subprocess.run")
-    @mock.patch("crmsh.corosync_healthcheck._parse_quorum_status")
+    @mock.patch("crmsh.corosync.parse_quorum_status")
     def test_check_quorum_status_success(self, mock_parse, mock_run):
         mock_proc = mock.MagicMock()
         mock_proc.returncode = 0
@@ -210,7 +211,7 @@ class TestCheckQuorumStatus(unittest.TestCase):
         mock_parse.assert_called_once_with("some raw stdout")
 
     @mock.patch("subprocess.run")
-    @mock.patch("crmsh.corosync_healthcheck._parse_quorum_status")
+    @mock.patch("crmsh.corosync.parse_quorum_status")
     def test_check_quorum_status_not_quorate(self, mock_parse, mock_run):
         mock_proc = mock.MagicMock()
         mock_proc.returncode = 0
@@ -232,7 +233,7 @@ class TestCheckQuorumStatus(unittest.TestCase):
         mock_parse.assert_called_once_with("some raw stdout")
 
     @mock.patch("subprocess.run")
-    @mock.patch("crmsh.corosync_healthcheck._parse_quorum_status")
+    @mock.patch("crmsh.corosync.parse_quorum_status")
     def test_check_quorum_status_votes_less_than_expected(self, mock_parse, mock_run):
         mock_proc = mock.MagicMock()
         mock_proc.returncode = 0
@@ -267,7 +268,7 @@ class TestCheckQuorumStatus(unittest.TestCase):
         self.assertEqual(result.recommended_action, "Check if the corosync service is running.")
 
     @mock.patch("subprocess.run")
-    @mock.patch("crmsh.corosync_healthcheck._parse_quorum_status")
+    @mock.patch("crmsh.corosync.parse_quorum_status")
     def test_check_quorum_status_parse_failure(self, mock_parse, mock_run):
         mock_proc = mock.MagicMock()
         mock_proc.returncode = 0
@@ -298,14 +299,14 @@ class TestCheckNodeIDToNodeNameMapping(unittest.TestCase):
     @mock.patch("crmsh.sh.ShellUtils.get_stdout_stderr")
     def test_success(self, mock_get):
         mock_get.return_value = (0, self.valid_cib_xml, "")
-        config = {
+        config = corosync.CorosyncConfig({
             "nodelist": {
                 "node": [
                     {"nodeid": "1", "name": "node1"},
                     {"nodeid": "2", "name": "node2"}
                 ]
             }
-        }
+        }, None)
 
         result = corosync_healthcheck.check_nodeid_to_nodename_mapping(self.local_node, config)
         self.assertEqual(result.check_name, "Check Node ID to Node Name Mapping")
@@ -315,7 +316,7 @@ class TestCheckNodeIDToNodeNameMapping(unittest.TestCase):
     @mock.patch("crmsh.sh.ShellUtils.get_stdout_stderr")
     def test_cib_load_failure(self, mock_get):
         mock_get.return_value = (1, "", "cibadmin not found")
-        config = {}
+        config = corosync.CorosyncConfig({}, None)
 
         result = corosync_healthcheck.check_nodeid_to_nodename_mapping(self.local_node, config)
         self.assertEqual(result.check_name, "Check Node ID to Node Name Mapping")
@@ -325,7 +326,7 @@ class TestCheckNodeIDToNodeNameMapping(unittest.TestCase):
     @mock.patch("crmsh.sh.ShellUtils.get_stdout_stderr")
     def test_cib_parse_failure(self, mock_get):
         mock_get.return_value = (0, "invalid xml", "")
-        config = {}
+        config = corosync.CorosyncConfig({}, None)
 
         result = corosync_healthcheck.check_nodeid_to_nodename_mapping(self.local_node, config)
         self.assertEqual(result.check_name, "Check Node ID to Node Name Mapping")
@@ -335,7 +336,7 @@ class TestCheckNodeIDToNodeNameMapping(unittest.TestCase):
     @mock.patch("crmsh.sh.ShellUtils.get_stdout_stderr")
     def test_mismatch_missing_in_cib(self, mock_get):
         mock_get.return_value = (0, self.valid_cib_xml, "")
-        config = {
+        config = corosync.CorosyncConfig({
             "nodelist": {
                 "node": [
                     {"nodeid": "1", "name": "node1"},
@@ -343,7 +344,7 @@ class TestCheckNodeIDToNodeNameMapping(unittest.TestCase):
                     {"nodeid": "3", "name": "node3"}
                 ]
             }
-        }
+        }, None)
 
         result = corosync_healthcheck.check_nodeid_to_nodename_mapping(self.local_node, config)
         self.assertEqual(result.check_name, "Check Node ID to Node Name Mapping")
@@ -353,13 +354,13 @@ class TestCheckNodeIDToNodeNameMapping(unittest.TestCase):
     @mock.patch("crmsh.sh.ShellUtils.get_stdout_stderr")
     def test_mismatch_missing_in_corosync(self, mock_get):
         mock_get.return_value = (0, self.valid_cib_xml, "")
-        config = {
+        config = corosync.CorosyncConfig({
             "nodelist": {
                 "node": [
                     {"nodeid": "1", "name": "node1"}
                 ]
             }
-        }
+        }, None)
 
         result = corosync_healthcheck.check_nodeid_to_nodename_mapping(self.local_node, config)
         self.assertEqual(result.check_name, "Check Node ID to Node Name Mapping")
@@ -369,14 +370,14 @@ class TestCheckNodeIDToNodeNameMapping(unittest.TestCase):
     @mock.patch("crmsh.sh.ShellUtils.get_stdout_stderr")
     def test_mismatch_different_name(self, mock_get):
         mock_get.return_value = (0, self.valid_cib_xml, "")
-        config = {
+        config = corosync.CorosyncConfig({
             "nodelist": {
                 "node": [
                     {"nodeid": "1", "name": "node1"},
                     {"nodeid": "2", "name": "node2-alt"}
                 ]
             }
-        }
+        }, None)
 
         result = corosync_healthcheck.check_nodeid_to_nodename_mapping(self.local_node, config)
         self.assertEqual(result.check_name, "Check Node ID to Node Name Mapping")
@@ -608,20 +609,20 @@ class TestValidateConfigFile(unittest.TestCase):
 
 class TestCheckDeprecatedTransport(unittest.TestCase):
     def test_check_deprecated_transport_knet(self):
-        mock_lm = mock.MagicMock()
-        mock_lm.totem_transport.return_value = "knet"
+        mock_config = mock.MagicMock()
+        mock_config.transport = "knet"
 
-        result = corosync_healthcheck.check_deprecated_transport("node1", mock_lm)
+        result = corosync_healthcheck.check_deprecated_transport("node1", mock_config)
         self.assertEqual(result.check_name, "Check Deprecated Corosync Transport")
         self.assertEqual(result.returncode, 0)
         self.assertIsNone(result.result_description)
         self.assertIsNone(result.recommended_action)
 
     def test_check_deprecated_transport_non_knet(self):
-        mock_lm = mock.MagicMock()
-        mock_lm.totem_transport.return_value = "udp"
+        mock_config = mock.MagicMock()
+        mock_config.transport = "udp"
 
-        result = corosync_healthcheck.check_deprecated_transport("node1", mock_lm)
+        result = corosync_healthcheck.check_deprecated_transport("node1", mock_config)
         self.assertEqual(result.check_name, "Check Deprecated Corosync Transport")
         self.assertEqual(result.returncode, 2)
         self.assertIn('Corosync transport "udp" is deprecated. Please use knet.', result.result_description)
@@ -630,18 +631,18 @@ class TestCheckDeprecatedTransport(unittest.TestCase):
 
 class TestCheckKnetLinkNetworkInterface(unittest.TestCase):
     def test_check_knet_link_network_interface_non_knet(self):
-        mock_lm = mock.MagicMock()
-        mock_lm.totem_transport.return_value = "udpu"
+        mock_config = mock.MagicMock()
+        mock_config.transport = "udpu"
 
-        result = corosync_healthcheck.check_knet_link_network_interface("node1", mock_lm)
+        result = corosync_healthcheck.check_knet_link_network_interface("node1", mock_config)
         self.assertEqual(result.check_name, "Check Knet Link Network Interface")
         self.assertEqual(result.returncode, 0)
         self.assertTrue(result.is_skipped)
         self.assertIn("Corosync transport is 'udpu'", result.result_description)
 
     def test_check_knet_link_network_interface_one_link(self):
-        mock_lm = mock.MagicMock()
-        mock_lm.totem_transport.return_value = "knet"
+        mock_config = mock.MagicMock()
+        mock_config.transport = "knet"
 
         mock_link = mock.MagicMock()
         mock_link.linknumber = 0
@@ -650,16 +651,16 @@ class TestCheckKnetLinkNetworkInterface(unittest.TestCase):
         mock_node.addr = "192.168.0.3"
         mock_link.nodes = [mock_node]
 
-        mock_lm.links.return_value = [mock_link]
+        mock_config.links.links.return_value = [mock_link]
 
-        result = corosync_healthcheck.check_knet_link_network_interface("node1", mock_lm)
+        result = corosync_healthcheck.check_knet_link_network_interface("node1", mock_config)
         self.assertEqual(result.returncode, 0)
         self.assertIsNone(result.result_description)
 
     @mock.patch("crmsh.sh.LocalShell.get_stdout_or_raise_error")
     def test_check_knet_link_network_interface_success(self, mock_get_stdout):
-        mock_lm = mock.MagicMock()
-        mock_lm.totem_transport.return_value = "knet"
+        mock_config = mock.MagicMock()
+        mock_config.transport = "knet"
 
         mock_link1 = mock.MagicMock()
         mock_link1.linknumber = 0
@@ -675,7 +676,7 @@ class TestCheckKnetLinkNetworkInterface(unittest.TestCase):
         mock_node2.addr = "192.168.1.3"
         mock_link2.nodes = [mock_node2]
 
-        mock_lm.links.return_value = [mock_link1, mock_link2]
+        mock_config.links.links.return_value = [mock_link1, mock_link2]
 
         mock_get_stdout.return_value = """[
             {
@@ -700,14 +701,14 @@ class TestCheckKnetLinkNetworkInterface(unittest.TestCase):
             }
         ]"""
 
-        result = corosync_healthcheck.check_knet_link_network_interface("node1", mock_lm)
+        result = corosync_healthcheck.check_knet_link_network_interface("node1", mock_config)
         self.assertEqual(result.returncode, 0)
         self.assertIsNone(result.result_description)
 
     @mock.patch("crmsh.sh.LocalShell.get_stdout_or_raise_error")
     def test_check_knet_link_network_interface_conflict(self, mock_get_stdout):
-        mock_lm = mock.MagicMock()
-        mock_lm.totem_transport.return_value = "knet"
+        mock_config = mock.MagicMock()
+        mock_config.transport = "knet"
 
         mock_link1 = mock.MagicMock()
         mock_link1.linknumber = 0
@@ -723,7 +724,7 @@ class TestCheckKnetLinkNetworkInterface(unittest.TestCase):
         mock_node2.addr = "192.168.0.4"
         mock_link2.nodes = [mock_node2]
 
-        mock_lm.links.return_value = [mock_link1, mock_link2]
+        mock_config.links.links.return_value = [mock_link1, mock_link2]
 
         mock_get_stdout.return_value = """[
             {
@@ -742,7 +743,7 @@ class TestCheckKnetLinkNetworkInterface(unittest.TestCase):
             }
         ]"""
 
-        result = corosync_healthcheck.check_knet_link_network_interface("node1", mock_lm)
+        result = corosync_healthcheck.check_knet_link_network_interface("node1", mock_config)
         self.assertEqual(result.returncode, 1)
         self.assertIn("Multiple knet links are configured on the same network interface:", result.result_description)
         self.assertIn("eth0", result.result_description)
@@ -750,8 +751,8 @@ class TestCheckKnetLinkNetworkInterface(unittest.TestCase):
 
     @mock.patch("crmsh.sh.LocalShell.get_stdout_or_raise_error")
     def test_check_knet_link_network_interface_conflict_different_subnets(self, mock_get_stdout):
-        mock_lm = mock.MagicMock()
-        mock_lm.totem_transport.return_value = "knet"
+        mock_config = mock.MagicMock()
+        mock_config.transport = "knet"
 
         mock_link1 = mock.MagicMock()
         mock_link1.linknumber = 0
@@ -767,7 +768,7 @@ class TestCheckKnetLinkNetworkInterface(unittest.TestCase):
         mock_node2.addr = "192.168.10.3"
         mock_link2.nodes = [mock_node2]
 
-        mock_lm.links.return_value = [mock_link1, mock_link2]
+        mock_config.links.links.return_value = [mock_link1, mock_link2]
 
         mock_get_stdout.return_value = """[
             {
@@ -786,7 +787,7 @@ class TestCheckKnetLinkNetworkInterface(unittest.TestCase):
             }
         ]"""
 
-        result = corosync_healthcheck.check_knet_link_network_interface("node1", mock_lm)
+        result = corosync_healthcheck.check_knet_link_network_interface("node1", mock_config)
         self.assertEqual(result.returncode, 1)
         self.assertIn("Multiple knet links are configured on the same network interface:", result.result_description)
         self.assertIn("eth0", result.result_description)
@@ -794,8 +795,8 @@ class TestCheckKnetLinkNetworkInterface(unittest.TestCase):
 
     @mock.patch("crmsh.sh.LocalShell.get_stdout_or_raise_error")
     def test_check_knet_link_network_interface_conflict_mixed_interfaces(self, mock_get_stdout):
-        mock_lm = mock.MagicMock()
-        mock_lm.totem_transport.return_value = "knet"
+        mock_config = mock.MagicMock()
+        mock_config.transport = "knet"
 
         mock_link1 = mock.MagicMock()
         mock_link1.linknumber = 0
@@ -818,7 +819,7 @@ class TestCheckKnetLinkNetworkInterface(unittest.TestCase):
         mock_node3.addr = "192.168.20.3"
         mock_link3.nodes = [mock_node3]
 
-        mock_lm.links.return_value = [mock_link1, mock_link2, mock_link3]
+        mock_config.links.links.return_value = [mock_link1, mock_link2, mock_link3]
 
         mock_get_stdout.return_value = """[
             {
@@ -847,7 +848,7 @@ class TestCheckKnetLinkNetworkInterface(unittest.TestCase):
             }
         ]"""
 
-        result = corosync_healthcheck.check_knet_link_network_interface("node1", mock_lm)
+        result = corosync_healthcheck.check_knet_link_network_interface("node1", mock_config)
         self.assertEqual(result.returncode, 1)
         self.assertIn("Multiple knet links are configured on the same network interface:", result.result_description)
         self.assertIn("eth0", result.result_description)
@@ -856,8 +857,8 @@ class TestCheckKnetLinkNetworkInterface(unittest.TestCase):
 
     @mock.patch("crmsh.sh.LocalShell.get_stdout_or_raise_error")
     def test_check_knet_link_network_interface_shell_error(self, mock_get_stdout):
-        mock_lm = mock.MagicMock()
-        mock_lm.totem_transport.return_value = "knet"
+        mock_config = mock.MagicMock()
+        mock_config.transport = "knet"
 
         mock_link1 = mock.MagicMock()
         mock_link1.linknumber = 0
@@ -873,11 +874,11 @@ class TestCheckKnetLinkNetworkInterface(unittest.TestCase):
         mock_node2.addr = "192.168.1.3"
         mock_link2.nodes = [mock_node2]
 
-        mock_lm.links.return_value = [mock_link1, mock_link2]
+        mock_config.links.links.return_value = [mock_link1, mock_link2]
 
         mock_get_stdout.side_effect = ValueError("ip command not found")
 
-        result = corosync_healthcheck.check_knet_link_network_interface("node1", mock_lm)
+        result = corosync_healthcheck.check_knet_link_network_interface("node1", mock_config)
         self.assertEqual(result.returncode, 1)
         self.assertIn("Failed to load local network interfaces", result.result_description)
 
@@ -885,8 +886,8 @@ class TestCheckKnetLinkNetworkInterface(unittest.TestCase):
     def test_check_knet_link_network_interface_other_node_ip(self, mock_get_stdout):
         # Even if the link configuration doesn't specify node1's IP or node1 is missing from node.addr,
         # we check the subnet using any node's IP configured on the link.
-        mock_lm = mock.MagicMock()
-        mock_lm.totem_transport.return_value = "knet"
+        mock_config = mock.MagicMock()
+        mock_config.transport = "knet"
 
         mock_link1 = mock.MagicMock()
         mock_link1.linknumber = 0
@@ -902,7 +903,7 @@ class TestCheckKnetLinkNetworkInterface(unittest.TestCase):
         mock_node_other2.addr = "192.168.1.4"
         mock_link2.nodes = [mock_node_other2]
 
-        mock_lm.links.return_value = [mock_link1, mock_link2]
+        mock_config.links.links.return_value = [mock_link1, mock_link2]
 
         mock_get_stdout.return_value = """[
             {
@@ -927,14 +928,14 @@ class TestCheckKnetLinkNetworkInterface(unittest.TestCase):
             }
         ]"""
 
-        result = corosync_healthcheck.check_knet_link_network_interface("node1", mock_lm)
+        result = corosync_healthcheck.check_knet_link_network_interface("node1", mock_config)
         self.assertEqual(result.returncode, 0)
         self.assertIsNone(result.result_description)
 
 
 class TestCheckQDeviceNetworkInterface(unittest.TestCase):
     def test_qdevice_not_configured(self):
-        config = {}
+        config = corosync.CorosyncConfig({}, None)
         result = corosync_healthcheck.check_qdevice_network_interface("node1", config)
         self.assertEqual(result.check_name, "Check QDevice Network Interface")
         self.assertEqual(result.returncode, 0)
@@ -942,36 +943,36 @@ class TestCheckQDeviceNetworkInterface(unittest.TestCase):
         self.assertEqual(result.result_description, "QDevice is not configured in corosync.conf.")
 
     def test_qdevice_non_net_model(self):
-        config = {
+        config = corosync.CorosyncConfig({
             "quorum": {
                 "device": {
                     "model": "heuristics"
                 }
             }
-        }
+        }, None)
         result = corosync_healthcheck.check_qdevice_network_interface("node1", config)
         self.assertEqual(result.returncode, 0)
         self.assertTrue(result.is_skipped)
         self.assertEqual(result.result_description, "QDevice is not configured in corosync.conf.")
 
     def test_qdevice_missing_host(self):
-        config = {
+        config = corosync.CorosyncConfig({
             "quorum": {
                 "device": {
                     "model": "net",
                     "net": {}
                 }
             }
-        }
+        }, None)
         result = corosync_healthcheck.check_qdevice_network_interface("node1", config)
         self.assertEqual(result.returncode, 1)
         self.assertIn("quorum.device.net.host is missing", result.result_description)
         self.assertEqual(result.recommended_action, "Configure a valid host for QNetd in corosync.conf.")
 
-    @mock.patch("crmsh.corosync.get_corosync_interfaces")
+    @mock.patch("crmsh.corosync.CorosyncConfig.local_interfaces")
     def test_qdevice_no_corosync_interfaces(self, mock_corosync_interfaces):
         mock_corosync_interfaces.return_value = []
-        config = {
+        config = corosync.CorosyncConfig({
             "quorum": {
                 "device": {
                     "model": "net",
@@ -980,17 +981,17 @@ class TestCheckQDeviceNetworkInterface(unittest.TestCase):
                     }
                 }
             }
-        }
+        }, None)
         result = corosync_healthcheck.check_qdevice_network_interface("node1", config)
         self.assertEqual(result.returncode, 0)
         self.assertIsNone(result.result_description)
 
     @mock.patch("crmsh.network_utils.get_nic_by_subnet_of_addr")
-    @mock.patch("crmsh.corosync.get_corosync_interfaces")
+    @mock.patch("crmsh.corosync.CorosyncConfig.local_interfaces")
     def test_qdevice_separate_interface(self, mock_corosync_interfaces, mock_get_nic):
         mock_corosync_interfaces.return_value = ["eth0", "eth1"]
         mock_get_nic.return_value = "eth2"
-        config = {
+        config = corosync.CorosyncConfig({
             "quorum": {
                 "device": {
                     "model": "net",
@@ -999,18 +1000,18 @@ class TestCheckQDeviceNetworkInterface(unittest.TestCase):
                     }
                 }
             }
-        }
+        }, None)
         result = corosync_healthcheck.check_qdevice_network_interface("node1", config)
         self.assertEqual(result.returncode, 0)
         self.assertIsNone(result.result_description)
         mock_get_nic.assert_called_once_with("192.168.2.50")
 
     @mock.patch("crmsh.network_utils.get_nic_by_subnet_of_addr")
-    @mock.patch("crmsh.corosync.get_corosync_interfaces")
+    @mock.patch("crmsh.corosync.CorosyncConfig.local_interfaces")
     def test_qdevice_unresolved_or_routed_nic(self, mock_corosync_interfaces, mock_get_nic):
         mock_corosync_interfaces.return_value = ["eth0"]
         mock_get_nic.return_value = None
-        config = {
+        config = corosync.CorosyncConfig({
             "quorum": {
                 "device": {
                     "model": "net",
@@ -1019,17 +1020,17 @@ class TestCheckQDeviceNetworkInterface(unittest.TestCase):
                     }
                 }
             }
-        }
+        }, None)
         result = corosync_healthcheck.check_qdevice_network_interface("node1", config)
         self.assertEqual(result.returncode, 0)
         self.assertIsNone(result.result_description)
 
     @mock.patch("crmsh.network_utils.get_nic_by_subnet_of_addr")
-    @mock.patch("crmsh.corosync.get_corosync_interfaces")
+    @mock.patch("crmsh.corosync.CorosyncConfig.local_interfaces")
     def test_qdevice_conflict_interface(self, mock_corosync_interfaces, mock_get_nic):
         mock_corosync_interfaces.return_value = ["eth0", "eth1"]
         mock_get_nic.return_value = "eth0"
-        config = {
+        config = corosync.CorosyncConfig({
             "quorum": {
                 "device": {
                     "model": "net",
@@ -1038,7 +1039,7 @@ class TestCheckQDeviceNetworkInterface(unittest.TestCase):
                     }
                 }
             }
-        }
+        }, None)
         result = corosync_healthcheck.check_qdevice_network_interface("node1", config)
         self.assertEqual(result.returncode, 1)
         self.assertIn("QNetd server '192.168.0.50' is on network interface 'eth0', which is also used for Corosync links (eth0, eth1).", result.result_description)
@@ -1142,16 +1143,16 @@ Nodes: 2"""
 
 class TestCheckQDeviceStatus(unittest.TestCase):
     def setUp(self):
-        self.config = {
+        self.config = corosync.CorosyncConfig({
             "quorum": {
                 "device": {
                     "model": "net"
                 }
             }
-        }
+        }, None)
 
     def test_check_qdevice_not_configured(self):
-        result = corosync_healthcheck.check_qdevice_status("ha-3-1", config={})
+        result = corosync_healthcheck.check_qdevice_status("ha-3-1", config=corosync.CorosyncConfig({}, None))
         self.assertEqual(result.check_name, "Check QDevice Status")
         self.assertEqual(result.returncode, 0)
         self.assertTrue(result.is_skipped)
@@ -1295,8 +1296,7 @@ Membership information
 class TestCheckHealth(unittest.TestCase):
     @mock.patch('crmsh.utils.this_node')
     @mock.patch('crmsh.utils.list_cluster_nodes')
-    @mock.patch('crmsh.corosync.LinkManager')
-    @mock.patch('crmsh.corosync.load_config_file')
+    @mock.patch('crmsh.corosync.CorosyncConfig.load')
     @mock.patch('crmsh.corosync_healthcheck.validate_config_file')
     @mock.patch('crmsh.corosync_healthcheck.validate_config_file_consistency')
     @mock.patch('crmsh.corosync_healthcheck.check_deprecated_transport')
@@ -1318,22 +1318,19 @@ class TestCheckHealth(unittest.TestCase):
         mock_consistency,
         mock_validate,
         mock_load_config,
-        mock_lm_class,
         mock_nodes,
         mock_this_node,
     ):
         mock_this_node.return_value = "node1"
         mock_nodes.return_value = ["node1", "node2"]
-        mock_lm = mock.MagicMock()
-        mock_config = {
+        mock_config = corosync.CorosyncConfig({
             "quorum": {
                 "device": {
                     "model": "net"
                 }
             }
-        }
+        }, None)
         mock_load_config.return_value = mock_config
-        mock_lm_class.return_value = mock_lm
 
         res_validate = corosync_healthcheck.CheckResult("Validate Corosync Configuration File", False, ["node1"], 0, None, None)
         res_consistency = corosync_healthcheck.CheckResult("Validate Corosync Configuration File Consistency", False, ["node1", "node2"], 0, None, None)
@@ -1374,10 +1371,9 @@ class TestCheckHealth(unittest.TestCase):
         mock_nodes.assert_called_once()
         mock_validate.assert_called_once_with("node1")
         mock_load_config.assert_called_once()
-        mock_lm_class.assert_called_once_with(mock_config)
         mock_consistency.assert_called_once_with(["node1", "node2"])
-        mock_transport.assert_called_once_with("node1", mock_lm)
-        mock_knet_interface.assert_called_once_with("node1", mock_lm)
+        mock_transport.assert_called_once_with("node1", mock_config)
+        mock_knet_interface.assert_called_once_with("node1", mock_config)
         mock_qdevice_interface.assert_called_once_with("node1", mock_config)
         mock_quorum.assert_called_once_with("node1")
         mock_qdevice_status.assert_called_once_with("node1", mock_config)
@@ -1386,8 +1382,7 @@ class TestCheckHealth(unittest.TestCase):
 
     @mock.patch('crmsh.utils.this_node')
     @mock.patch('crmsh.utils.list_cluster_nodes')
-    @mock.patch('crmsh.corosync.LinkManager')
-    @mock.patch('crmsh.corosync.load_config_file')
+    @mock.patch('crmsh.corosync.CorosyncConfig.load')
     @mock.patch('crmsh.corosync_healthcheck.validate_config_file')
     @mock.patch('crmsh.corosync_healthcheck.validate_config_file_consistency')
     @mock.patch('crmsh.corosync_healthcheck.check_deprecated_transport')
@@ -1409,16 +1404,13 @@ class TestCheckHealth(unittest.TestCase):
         mock_consistency,
         mock_validate,
         mock_load_config,
-        mock_lm_class,
         mock_nodes,
         mock_this_node,
     ):
         mock_this_node.return_value = "node1"
         mock_nodes.return_value = ["node1", "node2"]
-        mock_lm = mock.MagicMock()
-        mock_config = {}
+        mock_config = corosync.CorosyncConfig({}, None)
         mock_load_config.return_value = mock_config
-        mock_lm_class.return_value = mock_lm
 
         res_validate = corosync_healthcheck.CheckResult("Validate Corosync Configuration File", False, ["node1"], 0, None, None)
         res_consistency = corosync_healthcheck.CheckResult("Validate Corosync Configuration File Consistency", False, ["node1", "node2"], 0, None, None)
@@ -1461,8 +1453,7 @@ class TestCheckHealth(unittest.TestCase):
 
     @mock.patch('crmsh.utils.this_node')
     @mock.patch('crmsh.utils.list_cluster_nodes')
-    @mock.patch('crmsh.corosync.LinkManager')
-    @mock.patch('crmsh.corosync.load_config_file')
+    @mock.patch('crmsh.corosync.CorosyncConfig.load')
     @mock.patch('crmsh.corosync_healthcheck.validate_config_file')
     @mock.patch('crmsh.corosync_healthcheck.validate_config_file_consistency')
     @mock.patch('crmsh.corosync_healthcheck.check_deprecated_transport')
@@ -1484,21 +1475,18 @@ class TestCheckHealth(unittest.TestCase):
         mock_consistency,
         mock_validate,
         mock_load_config,
-        mock_lm_class,
         mock_nodes,
         mock_this_node,
     ):
         mock_this_node.return_value = "node1"
-        mock_config = {
+        mock_config = corosync.CorosyncConfig({
             "quorum": {
                 "device": {
                     "model": "net"
                 }
             }
-        }
+        }, None)
         mock_load_config.return_value = mock_config
-        mock_lm = mock.MagicMock()
-        mock_lm_class.return_value = mock_lm
 
         mock_validate.return_value = corosync_healthcheck.CheckResult("Validate Corosync Configuration File", False, ["node1"], 0, None, None)
         mock_transport.return_value = corosync_healthcheck.CheckResult("Check Deprecated Corosync Transport", False, ["node1"], 0, None, None)
@@ -1529,7 +1517,7 @@ class TestCheckHealth(unittest.TestCase):
         mock_consistency.assert_not_called()
 
     @mock.patch('crmsh.utils.this_node')
-    @mock.patch('crmsh.corosync.load_config_file')
+    @mock.patch('crmsh.corosync.CorosyncConfig.load')
     @mock.patch('crmsh.corosync_healthcheck.validate_config_file')
     def test_check_health_load_config_error(self, mock_validate, mock_load_config, mock_this_node):
         mock_this_node.return_value = "node1"
@@ -1546,8 +1534,7 @@ class TestCheckHealth(unittest.TestCase):
         self.assertEqual(results[1].returncode, 1)
         self.assertIn("Corrupted file", results[1].result_description)
 
-    @mock.patch('crmsh.corosync.LinkManager')
-    @mock.patch('crmsh.corosync.load_config_file')
+    @mock.patch('crmsh.corosync.CorosyncConfig.load')
     @mock.patch('crmsh.corosync_healthcheck.validate_config_file')
     @mock.patch('crmsh.corosync_healthcheck.validate_config_file_consistency')
     @mock.patch('crmsh.corosync_healthcheck.check_deprecated_transport')
@@ -1569,15 +1556,14 @@ class TestCheckHealth(unittest.TestCase):
         mock_consistency,
         mock_validate,
         mock_load_config,
-        mock_lm_class,
     ):
-        mock_config = {
+        mock_config = corosync.CorosyncConfig({
             "quorum": {
                 "device": {
                     "model": "net"
                 }
             }
-        }
+        }, None)
         mock_load_config.return_value = mock_config
         mock_validate.return_value = corosync_healthcheck.CheckResult("Validate Corosync Configuration File", False, ["custom1"], 0, None, None)
         results = list(corosync_healthcheck.check_corosync_health(local_node="custom1", nodes=["custom1", "custom2"]))

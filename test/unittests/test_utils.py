@@ -46,99 +46,6 @@ def test_get_nodeid_from_name(mock_parser):
     mock_parser_inst.get_node_id_from_name.assert_called_once_with("node1")
 
 
-@mock.patch("crmsh.sh.ShellUtils.get_stdout")
-def test_get_nodeinfo_from_cmaptool_return_none(mock_get_stdout):
-    mock_get_stdout.return_value = (1, None)
-    assert bool(utils.get_nodeinfo_from_cmaptool()) is False
-    mock_get_stdout.assert_called_once_with("corosync-cmapctl -b runtime.members")
-
-
-@mock.patch("crmsh.utils.re.findall")
-@mock.patch("crmsh.utils.re.search")
-@mock.patch("crmsh.sh.ShellUtils.get_stdout")
-def test_get_nodeinfo_from_cmaptool(mock_get_stdout, mock_search, mock_findall):
-    mock_get_stdout.return_value = (0, 'runtime.members.1.ip (str) = r(0) ip(192.168.43.129)\nruntime.members.2.ip (str) = r(0) ip(192.168.43.128)')
-    match_inst1 = mock.Mock()
-    match_inst2 = mock.Mock()
-    mock_search.side_effect = [match_inst1, match_inst2]
-    match_inst1.group.return_value = '1'
-    match_inst2.group.return_value = '2'
-    mock_findall.side_effect = [["192.168.43.129"], ["192.168.43.128"]]
-
-    result = utils.get_nodeinfo_from_cmaptool()
-    assert result['1'] == ["192.168.43.129"]
-    assert result['2'] == ["192.168.43.128"]
-
-    mock_get_stdout.assert_called_once_with("corosync-cmapctl -b runtime.members")
-    mock_search.assert_has_calls([
-        mock.call(r'members\.(.*)\.ip', 'runtime.members.1.ip (str) = r(0) ip(192.168.43.129)'),
-        mock.call(r'members\.(.*)\.ip', 'runtime.members.2.ip (str) = r(0) ip(192.168.43.128)')
-    ])
-    match_inst1.group.assert_called_once_with(1)
-    match_inst2.group.assert_called_once_with(1)
-    mock_findall.assert_has_calls([
-        mock.call(r'[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}', 'runtime.members.1.ip (str) = r(0) ip(192.168.43.129)'),
-        mock.call(r'[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}', 'runtime.members.2.ip (str) = r(0) ip(192.168.43.128)')
-    ])
-
-@mock.patch("crmsh.utils.get_nodeinfo_from_cmaptool")
-@mock.patch("crmsh.service_manager.ServiceManager.service_is_active")
-def test_valid_nodeid_false_service_not_active(mock_is_active, mock_nodeinfo):
-    mock_is_active.return_value = False
-    assert utils.valid_nodeid("3") is False
-    mock_is_active.assert_called_once_with('corosync.service')
-    mock_nodeinfo.assert_not_called()
-
-@mock.patch("crmsh.utils.get_nodeinfo_from_cmaptool")
-@mock.patch("crmsh.service_manager.ServiceManager.service_is_active")
-def test_valid_nodeid_false(mock_is_active, mock_nodeinfo):
-    mock_is_active.return_value = True
-    mock_nodeinfo.return_value = {'1': ["10.10.10.1"], "2": ["20.20.20.2"]}
-    assert utils.valid_nodeid("3") is False
-    mock_is_active.assert_called_once_with('corosync.service')
-    mock_nodeinfo.assert_called_once_with()
-
-@mock.patch("crmsh.utils.get_nodeinfo_from_cmaptool")
-@mock.patch("crmsh.service_manager.ServiceManager.service_is_active")
-def test_valid_nodeid_true(mock_is_active, mock_nodeinfo):
-    mock_is_active.return_value = True
-    mock_nodeinfo.return_value = {'1': ["10.10.10.1"], "2": ["20.20.20.2"]}
-    assert utils.valid_nodeid("2") is True
-    mock_is_active.assert_called_once_with('corosync.service')
-    mock_nodeinfo.assert_called_once_with()
-
-
-@mock.patch("crmsh.utils.get_nodeid_from_name")
-def test_get_iplist_from_name_no_nodeid(mock_get_nodeid):
-    mock_get_nodeid.return_value = None
-    res = utils.get_iplist_from_name("test")
-    assert res == []
-    mock_get_nodeid.assert_called_once_with("test")
-
-
-@mock.patch("crmsh.utils.get_nodeinfo_from_cmaptool")
-@mock.patch("crmsh.utils.get_nodeid_from_name")
-def test_get_iplist_from_name_no_nodeinfo(mock_get_nodeid, mock_get_nodeinfo):
-    mock_get_nodeid.return_value = "1"
-    mock_get_nodeinfo.return_value = None
-    res = utils.get_iplist_from_name("test")
-    assert res == []
-    mock_get_nodeid.assert_called_once_with("test")
-    mock_get_nodeinfo.assert_called_once_with()
-
-
-@mock.patch("crmsh.utils.get_nodeinfo_from_cmaptool")
-@mock.patch("crmsh.utils.get_nodeid_from_name")
-def test_get_iplist_from_name(mock_get_nodeid, mock_get_nodeinfo):
-    mock_get_nodeid.return_value = "1"
-    mock_get_nodeinfo.return_value = {"1": ["10.10.10.1"], "2": ["10.10.10.2"]}
-    res = utils.get_iplist_from_name("test")
-    assert res == ["10.10.10.1"]
-    mock_get_nodeid.assert_called_once_with("test")
-    mock_get_nodeinfo.assert_called_once_with()
-
-
-
 @mock.patch('crmsh.utils.list_cluster_nodes')
 def test_cluster_run_cmd_exception(mock_list_nodes):
     mock_list_nodes.return_value = None
@@ -444,27 +351,6 @@ def test_detect_cloud_gcp(mock_is_program, mock_aws, mock_azure, mock_gcp):
     mock_gcp.assert_called_once_with()
 
 
-
-
-def test_calculate_quorate_status():
-    assert utils.calculate_quorate_status(3, 2) is True
-    assert utils.calculate_quorate_status(3, 1) is False
-
-
-@mock.patch("crmsh.sh.ClusterShell.get_stdout_or_raise_error")
-def test_get_quorum_votes_dict(mock_run):
-    mock_run.return_value = """
-Votequorum information
-----------------------
-Expected votes:   1
-Highest expected: 1
-Total votes:      1
-Quorum:           1
-Flags:            Quorate
-    """
-    res = utils.get_quorum_votes_dict()
-    assert res == {'Expected': '1', 'Total': '1'}
-    mock_run.assert_called_once_with("corosync-quorumtool -s", None, success_exit_status={0, 2})
 
 
 def test_re_split_string():
@@ -847,17 +733,6 @@ def test_get_all_configured_deprecated_properties_empty(mock_get_meta, mock_prop
     mock_property_configured.assert_not_called()
 
 
-@mock.patch('crmsh.corosync.is_qdevice_configured')
-@mock.patch('crmsh.utils.list_cluster_nodes')
-def test_is_2node_cluster_without_qdevice(mock_list, mock_is_qdevice):
-    mock_list.return_value = ["node1", "node2"]
-    mock_is_qdevice.return_value = False
-    res = utils.is_2node_cluster_without_qdevice()
-    assert res is True
-    mock_list.assert_called_once_with()
-    mock_is_qdevice.assert_called_once_with()
-
-
 def test_get_systemd_timeout_start_in_sec():
     res = utils.get_systemd_timeout_start_in_sec("1min 31s")
     assert res == 91
@@ -1078,47 +953,29 @@ def test_verify_result():
 
 
 @mock.patch('crmsh.utils.fatal')
-@mock.patch('crmsh.utils.get_address_list_from_corosync_conf')
-@mock.patch('crmsh.utils.list_cluster_nodes')
-def test_validate_and_get_reachable_nodes_cannot_get_member(mock_list_nodes, mock_get_address, mock_fatal):
-    mock_list_nodes.return_value = None
-    mock_get_address.return_value = None
+def test_select_target_nodes_not_a_member(mock_fatal):
     mock_fatal.side_effect = ValueError
     with pytest.raises(ValueError):
-        utils.validate_and_get_reachable_nodes([])
-    mock_fatal.assert_called_once_with("Cannot get the member list of the cluster")
-    mock_get_address.assert_called_once_with()
-
-
-@mock.patch('crmsh.utils.fatal')
-@mock.patch('crmsh.utils.list_cluster_nodes')
-def test_validate_and_get_reachable_nodes_not_a_member(mock_list_nodes, mock_fatal):
-    mock_list_nodes.return_value = ["node1", "node2"]
-    mock_fatal.side_effect = ValueError
-    with pytest.raises(ValueError):
-        utils.validate_and_get_reachable_nodes(["node3"])
+        utils.select_target_nodes(["node3"], False, ["node1", "node2"])
     mock_fatal.assert_called_once_with("Node \"node3\" is not in the cluster")
 
 
 @mock.patch('crmsh.utils.this_node')
-@mock.patch('crmsh.utils.list_cluster_nodes')
-def test_validate_and_get_reachable_nodes_return_local(mock_list_nodes, mock_this_node):
-    mock_list_nodes.return_value = ["node1", "node2"]
+def test_select_target_nodes_return_local(mock_this_node):
     mock_this_node.return_value = "node1"
-    res = utils.validate_and_get_reachable_nodes()
+    res = utils.select_target_nodes([], False, ["node1", "node2"])
     assert res == ["node1"]
 
 
+def test_select_target_nodes_all():
+    res = utils.select_target_nodes([], True, ["node1", "node2"])
+    assert res == ["node1", "node2"]
+
+
 @mock.patch('crmsh.network_utils.get_reachable_node_list')
-@mock.patch('crmsh.utils.this_node')
-@mock.patch('crmsh.utils.get_address_list_from_corosync_conf')
-@mock.patch('crmsh.utils.list_cluster_nodes')
-def test_validate_and_get_reachable_nodes_no_cib(mock_list_nodes, mock_get_address, mock_this_node, mock_get_reachable):
-    mock_list_nodes.return_value = None
-    mock_get_address.return_value = ["node1", "node2"]
+def test_filter_reachable_cluster_nodes_no_verify(mock_get_reachable):
     mock_get_reachable.return_value = ["node1"]
-    mock_this_node.return_value = "node1"
-    res = utils.validate_and_get_reachable_nodes(all_nodes=True)
+    res = utils.filter_reachable_cluster_nodes(["node1", "node2"], verify_peer_membership=False)
     assert res == ["node1"]
 
 
@@ -1127,9 +984,7 @@ def test_validate_and_get_reachable_nodes_no_cib(mock_list_nodes, mock_get_addre
 @mock.patch('crmsh.sh.cluster_shell')
 @mock.patch('crmsh.network_utils.get_reachable_node_list')
 @mock.patch('crmsh.utils.this_node')
-@mock.patch('crmsh.utils.list_cluster_nodes')
-def test_validate_and_get_reachable_nodes(mock_list_nodes, mock_this_node, mock_get_reachable, mock_shell, mock_xml, mock_error):
-    mock_list_nodes.return_value = ["node1", "node2"]
+def test_filter_reachable_cluster_nodes(mock_this_node, mock_get_reachable, mock_shell, mock_xml, mock_error):
     mock_get_reachable.return_value = ["node1", "node2"]
     mock_this_node.return_value = "node2"
     mock_shell_inst = mock.Mock()
@@ -1141,7 +996,7 @@ node1(1): member
     mock_xml.return_value = mock_xml_inst
     mock_xml_inst.is_node_online.return_value = False
 
-    res = utils.validate_and_get_reachable_nodes(all_nodes=True)
+    res = utils.filter_reachable_cluster_nodes(["node1", "node2"], verify_peer_membership=True)
     assert res == ["node2"]
 
     mock_error.assert_called_once_with("From the view of node '%s', node '%s' is not a member of the cluster", 'node1', 'node2')

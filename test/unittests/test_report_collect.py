@@ -76,14 +76,14 @@ PCMK_logfile=/var/log/pacemaker/pacemaker.log
         mock_exists.return_value = False
         self.assertIsNone(collect.get_corosync_log())
 
-    @mock.patch('crmsh.corosync.get_value')
+    @mock.patch('crmsh.corosync.CorosyncConfig.load')
     @mock.patch('os.path.exists')
     @mock.patch('crmsh.corosync.conf')
-    def test_get_corosync_log(self, mock_conf, mock_exists, mock_get_value):
+    def test_get_corosync_log(self, mock_conf, mock_exists, mock_load):
         mock_conf.return_value = "/etc/corosync/corosync.conf"
-        mock_get_value.return_value = "/var/log/cluster/corosync.log"
+        mock_load.return_value.logfile = "/var/log/cluster/corosync.log"
         mock_exists.return_value = True
-        self.assertEqual(collect.get_corosync_log(), mock_get_value.return_value)
+        self.assertEqual(collect.get_corosync_log(), "/var/log/cluster/corosync.log")
 
     @mock.patch('crmsh.report.utils.real_path')
     @mock.patch('crmsh.report.collect.logger', spec=crmsh.log.DEBUG2Logger)

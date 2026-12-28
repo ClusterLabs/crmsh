@@ -2,6 +2,7 @@ import logging
 import unittest
 from unittest.mock import patch, MagicMock, call, Mock
 from crmsh.sbd import SBDUtils, SBDManager
+from crmsh import corosync
 from crmsh import utils
 from crmsh import sbd
 from crmsh import constants
@@ -336,7 +337,7 @@ class TestSBDTimeout(unittest.TestCase):
 
     @patch('crmsh.sbd.SBDTimeout.get_sbd_watchdog_timeout_from_disk')
     def test_adjust_sbd_watchdog_timeout_with_disk_backstore(self, mock_from_disk):
-        inst = sbd.SBDTimeout(diskless_sbd=False, quiet=True)
+        inst = sbd.SBDTimeout(diskless_sbd=False, quiet=True, corosync_cfg=Mock())
         inst.sbd_devices = ["/dev/sda1"]
         inst.sbd_watchdog_timeout = 5
         mock_from_disk.return_value = 38
@@ -348,32 +349,32 @@ class TestSBDTimeout(unittest.TestCase):
 
     @patch('crmsh.qdevice.QDevice.get_qdevice_sync_timeout')
     @patch('crmsh.sbd.ServiceManager')
-    @patch('crmsh.corosync.is_qdevice_configured')
-    def test_get_sbd_watchdog_timeout_with_qdevice(self, mock_configured, mock_service, mock_sync_timeout):
-        mock_configured.return_value = True
+    def test_get_sbd_watchdog_timeout_with_qdevice(self, mock_service, mock_sync_timeout):
+        mock_cfg = Mock()
+        mock_cfg.is_qdevice_configured.return_value = True
         mock_service.return_value.service_is_active.return_value = True
         mock_sync_timeout.return_value = 30
 
-        self.assertEqual(sbd.SBDTimeout.get_sbd_watchdog_timeout_with_qdevice(), 35)
+        self.assertEqual(sbd.SBDTimeout.get_sbd_watchdog_timeout_with_qdevice(mock_cfg), 35)
 
     @patch('crmsh.sbd.ServiceManager')
-    @patch('crmsh.corosync.is_qdevice_configured')
-    def test_get_sbd_watchdog_timeout_with_qdevice_not_configured(self, mock_configured, mock_service):
-        mock_configured.return_value = False
+    def test_get_sbd_watchdog_timeout_with_qdevice_not_configured(self, mock_service):
+        mock_cfg = Mock()
+        mock_cfg.is_qdevice_configured.return_value = False
 
-        self.assertIsNone(sbd.SBDTimeout.get_sbd_watchdog_timeout_with_qdevice())
+        self.assertIsNone(sbd.SBDTimeout.get_sbd_watchdog_timeout_with_qdevice(mock_cfg))
 
     @patch('crmsh.sbd.ServiceManager')
-    @patch('crmsh.corosync.is_qdevice_configured')
-    def test_get_sbd_watchdog_timeout_with_qdevice_not_running(self, mock_configured, mock_service):
-        mock_configured.return_value = True
+    def test_get_sbd_watchdog_timeout_with_qdevice_not_running(self, mock_service):
+        mock_cfg = Mock()
+        mock_cfg.is_qdevice_configured.return_value = True
         mock_service.return_value.service_is_active.return_value = False
 
-        self.assertIsNone(sbd.SBDTimeout.get_sbd_watchdog_timeout_with_qdevice())
+        self.assertIsNone(sbd.SBDTimeout.get_sbd_watchdog_timeout_with_qdevice(mock_cfg))
 
     @patch('crmsh.sbd.SBDTimeout.get_sbd_watchdog_timeout_with_qdevice')
     def test_adjust_sbd_watchdog_timeout_with_disk_based_and_qdevice(self, mock_with_qdevice):
-        inst = sbd.SBDTimeout(diskless_sbd=False, quiet=True)
+        inst = sbd.SBDTimeout(diskless_sbd=False, quiet=True, corosync_cfg=Mock())
         inst.context = Mock(qdevice_inst=None)
         inst.sbd_watchdog_timeout = 15
         mock_with_qdevice.return_value = 35
@@ -384,7 +385,7 @@ class TestSBDTimeout(unittest.TestCase):
 
     @patch('crmsh.sbd.SBDTimeout.get_sbd_watchdog_timeout_with_qdevice')
     def test_adjust_sbd_watchdog_timeout_with_disk_based_and_qdevice_larger(self, mock_with_qdevice):
-        inst = sbd.SBDTimeout(diskless_sbd=False, quiet=True)
+        inst = sbd.SBDTimeout(diskless_sbd=False, quiet=True, corosync_cfg=Mock())
         inst.context = Mock(qdevice_inst=None)
         inst.sbd_watchdog_timeout = 50
         mock_with_qdevice.return_value = 35
@@ -395,7 +396,7 @@ class TestSBDTimeout(unittest.TestCase):
 
     @patch('crmsh.sbd.SBDTimeout.get_sbd_watchdog_timeout_with_qdevice')
     def test_adjust_sbd_watchdog_timeout_with_disk_based_and_qdevice_together(self, mock_with_qdevice):
-        inst = sbd.SBDTimeout(diskless_sbd=False, quiet=True)
+        inst = sbd.SBDTimeout(diskless_sbd=False, quiet=True, corosync_cfg=Mock())
         inst.context = Mock(qdevice_inst=Mock())
         inst.sbd_watchdog_timeout = 15
         mock_with_qdevice.return_value = None
@@ -406,7 +407,7 @@ class TestSBDTimeout(unittest.TestCase):
 
     @patch('crmsh.sbd.SBDTimeout.get_sbd_watchdog_timeout_with_qdevice')
     def test_adjust_sbd_watchdog_timeout_with_disk_based_no_qdevice(self, mock_with_qdevice):
-        inst = sbd.SBDTimeout(diskless_sbd=False, quiet=True)
+        inst = sbd.SBDTimeout(diskless_sbd=False, quiet=True, corosync_cfg=Mock())
         inst.context = Mock(qdevice_inst=None)
         inst.sbd_watchdog_timeout = 15
         mock_with_qdevice.return_value = None
@@ -430,7 +431,7 @@ class TestSBDTimeout(unittest.TestCase):
             }.items()
         ]
 
-        self.assertEqual(sbd.SBDTimeout.get_sbd_metadata_expected(), (38, 76))
+        self.assertEqual(sbd.SBDTimeout.get_sbd_metadata_expected(Mock()), (38, 76))
         mock_pick.assert_called_once_with(["/dev/sda1"])
         mock_from_disk.assert_called_once_with("/dev/mapper/mpatha")
 
@@ -507,7 +508,7 @@ class TestSBDTimeout(unittest.TestCase):
 
     @patch('crmsh.corosync.token_and_consensus_timeout')
     def test_get_sbd_delay_start_expected_diskbased(self, mock_token_and_consensus_timeout):
-        inst = sbd.SBDTimeout(diskless_sbd=False, quiet=False)
+        inst = sbd.SBDTimeout(diskless_sbd=False, quiet=False, corosync_cfg=Mock())
         inst.disk_based = True
         inst.pcmk_delay_max = 10
         inst.sbd_msgwait = 5
@@ -516,7 +517,7 @@ class TestSBDTimeout(unittest.TestCase):
 
     @patch('crmsh.corosync.token_and_consensus_timeout')
     def test_get_sbd_delay_start_expected_diskless(self, mock_token_and_consensus_timeout):
-        inst = sbd.SBDTimeout(diskless_sbd=True, quiet=False)
+        inst = sbd.SBDTimeout(diskless_sbd=True, quiet=False, corosync_cfg=Mock())
         inst.disk_based = False
         inst.sbd_watchdog_timeout = 5
         mock_token_and_consensus_timeout.return_value = 10
@@ -526,7 +527,7 @@ class TestSBDTimeout(unittest.TestCase):
     @patch('crmsh.sbd.SBDTimeout._load_configurations_from_runtime')
     def test_get_fencing_timeout(self, mock_load_configurations_from_runtime, mock_get_sbd_delay_start_expected):
         mock_get_sbd_delay_start_expected.return_value = 10
-        res = sbd.SBDTimeout.get_fencing_timeout()
+        res = sbd.SBDTimeout.get_fencing_timeout(Mock())
         self.assertEqual(res, 10)
         mock_load_configurations_from_runtime.assert_called_once()
         mock_get_sbd_delay_start_expected.assert_called_once()
@@ -534,7 +535,7 @@ class TestSBDTimeout(unittest.TestCase):
     @patch('logging.Logger.debug')
     @patch('crmsh.corosync.token_and_consensus_timeout')
     def test_get_fencing_timeout_expected_diskbased(self, mock_token_and_consensus_timeout, mock_logger_debug):
-        inst = sbd.SBDTimeout(diskless_sbd=False, quiet=False)
+        inst = sbd.SBDTimeout(diskless_sbd=False, quiet=False, corosync_cfg=Mock())
         inst.disk_based = True
         inst.sbd_msgwait = 5
         mock_token_and_consensus_timeout.return_value = 10
@@ -544,7 +545,7 @@ class TestSBDTimeout(unittest.TestCase):
     @patch('logging.Logger.debug')
     @patch('crmsh.corosync.token_and_consensus_timeout')
     def test_get_fencing_timeout_expected_diskless(self, mock_token_and_consensus_timeout, mock_logger_debug):
-        inst = sbd.SBDTimeout(diskless_sbd=True, quiet=False)
+        inst = sbd.SBDTimeout(diskless_sbd=True, quiet=False, corosync_cfg=Mock())
         inst.disk_based = False
         inst.sbd_watchdog_timeout = 5
         inst.fencing_watchdog_timeout = 20
@@ -552,12 +553,41 @@ class TestSBDTimeout(unittest.TestCase):
         result = inst.get_fencing_timeout_expected()
         self.assertEqual(result, 80)
 
+    def test_load_configurations_from_runtime_aborts_on_two_node_with_qdevice(self):
+        cfg = corosync.CorosyncConfig.from_template()
+        cfg.nodes.add(name="node1", addrs={0: "10.0.0.1"}, nodeid=1)
+        cfg.nodes.add(name="node2", addrs={0: "10.0.0.2"}, nodeid=2)
+        cfg.two_node = True
+        cfg.configure_qdevice(
+            host="qnetd", port=5403, algorithm="ffsplit", tie_breaker="lowest", tls="on"
+        )
+        inst = sbd.SBDTimeout(diskless_sbd=True, quiet=True, corosync_cfg=cfg)
+        with self.assertRaises(utils.TerminateSubCommand):
+            inst._load_configurations_from_runtime()
+
+    @patch('crmsh.sbd.SBDTimeout.get_sbd_systemd_start_timeout_expected', return_value=10)
+    @patch('crmsh.sbd.SBDUtils.get_sbd_value_from_config', return_value="no")
+    @patch('crmsh.utils.detect_virt', return_value=False)
+    @patch('crmsh.sbd.SBDTimeout.get_fencing_watchdog_timeout_expected', return_value=10)
+    @patch('crmsh.sbd.SBDTimeout.get_sbd_watchdog_timeout', return_value=5)
+    @patch('crmsh.sbd.SBDUtils.get_sbd_device_from_config', return_value=[])
+    @patch('crmsh.sbd.SBDUtils.get_crashdump_watchdog_timeout', return_value=0)
+    def test_load_configurations_from_runtime_uses_effective_two_node(self, *_mocks):
+        cfg = corosync.CorosyncConfig.from_template()
+        cfg.nodes.add(name="node1", addrs={0: "10.0.0.1"}, nodeid=1)
+        cfg.nodes.add(name="node2", addrs={0: "10.0.0.2"}, nodeid=2)
+        cfg.nodes.add(name="node3", addrs={0: "10.0.0.3"}, nodeid=3)
+        cfg.two_node = True
+        inst = sbd.SBDTimeout(diskless_sbd=True, quiet=True, corosync_cfg=cfg)
+        inst._load_configurations_from_runtime()
+        self.assertFalse(inst.is_two_node)
+
 
 class TestSBDConfigChecker(unittest.TestCase):
 
     def setUp(self):
-        self.instance_check = sbd.SBDConfigChecker(fix=False)
-        self.instance_fix = sbd.SBDConfigChecker(fix=True)
+        self.instance_check = sbd.SBDConfigChecker(Mock(), fix=False)
+        self.instance_fix = sbd.SBDConfigChecker(Mock(), fix=True)
         self.quiet_logger_error_patcher = patch('crmsh.sbd.log.QuietLoggerAdapter.error')
         self.mock_quiet_logger_error = self.quiet_logger_error_patcher.start()
         self.addCleanup(self.quiet_logger_error_patcher.stop)
@@ -1598,15 +1628,14 @@ class TestSBDConfigChecker(unittest.TestCase):
 
     @patch('crmsh.sbd.time.sleep')
     @patch('crmsh.bootstrap.adjust_pcmk_delay_max')
-    @patch('crmsh.utils.is_2node_cluster_without_qdevice')
     @patch('logging.Logger.info')
     @patch('crmsh.sbd._run_sbd_side_effect_command')
     @patch('crmsh.xmlutil.CrmMonXMLParser')
-    def test_fix_fence_sbd_not_configured(self, mock_CrmMonXMLParser, mock_run_sbd_side_effect_command, mock_logger_info, mock_is_2node_cluster_without_qdevice, mock_adjust_pcmk_delay_max, mock_sleep):
+    def test_fix_fence_sbd_not_configured(self, mock_CrmMonXMLParser, mock_run_sbd_side_effect_command, mock_logger_info, mock_adjust_pcmk_delay_max, mock_sleep):
         mock_parser_instance = Mock()
         mock_CrmMonXMLParser.return_value = mock_parser_instance
         mock_parser_instance.is_resource_configured.return_value = False
-        self.instance_fix.sbd_timeout.two_node_without_qdevice = True
+        self.instance_fix.sbd_timeout.is_two_node = True
         self.instance_fix._fix_fence_sbd()
         mock_logger_info.assert_called_once_with("Configuring fence agent %s", sbd.SBDManager.SBD_RA)
         mock_run_sbd_side_effect_command.assert_has_calls([
@@ -1659,7 +1688,7 @@ class TestSBDConfigChecker(unittest.TestCase):
             {"id": "stonith-sbd", "crashdump": "false", "pcmk_delay_max": ""}
         ]
         self.instance_fix.sbd_timeout.crashdump_watchdog_timeout = 15
-        self.instance_fix.sbd_timeout.two_node_without_qdevice = True
+        self.instance_fix.sbd_timeout.is_two_node = True
 
         self.instance_fix._fix_fence_sbd_parameters()
 
@@ -1821,12 +1850,12 @@ class TestSBDManager(unittest.TestCase):
             sbdmanager_instance._warn_and_raise_no_sbd()
         mock_logger_warning.assert_called_once_with('%s', SBDManager.NO_SBD_WARNING)
 
-    @patch('crmsh.utils.get_quorum_votes_dict')
+    @patch('crmsh.corosync.query_quorum_info')
     @patch('logging.Logger.warning')
     @patch('crmsh.sbd.SBDUtils.is_using_diskless_sbd')
-    def test_warn_diskless_sbd(self, mock_is_using_sbd, mock_logger_warning, mock_get_quorum_votes_dict):
+    def test_warn_diskless_sbd(self, mock_is_using_sbd, mock_logger_warning, mock_quorum_info):
         mock_is_using_sbd.return_value = True
-        mock_get_quorum_votes_dict.return_value = {'Expected': '2', 'Total': '2'}
+        mock_quorum_info.return_value = Mock(expected_votes=2, total_votes=2)
         sbd.SBDManager.warn_diskless_sbd()
         mock_logger_warning.assert_called_once_with('%s', SBDManager.DISKLESS_SBD_WARNING)
 
@@ -1883,11 +1912,12 @@ class TestSBDManager(unittest.TestCase):
         sbdmanager_instance._load_attributes_from_bootstrap.assert_not_called()
 
     @patch('crmsh.utils.able_to_restart_cluster')
+    @patch('crmsh.corosync.CorosyncConfig.load')
     @patch('crmsh.utils.leverage_maintenance_mode')
     @patch('crmsh.bootstrap.adjust_properties')
     @patch('crmsh.bootstrap.restart_cluster')
     @patch('crmsh.sbd.ServiceManager')
-    def test_init_and_deploy_sbd(self, mock_ServiceManager, mock_restart_cluster, mock_adjust_properties, mock_leverage_maintenance_mode, mock_able_to_restart_cluster):
+    def test_init_and_deploy_sbd(self, mock_ServiceManager, mock_restart_cluster, mock_adjust_properties, mock_leverage_maintenance_mode, mock_cfg_load, mock_able_to_restart_cluster):
 
         mock_bootstrap_ctx = self._make_bootstrap_ctx(cluster_is_running=True)
         sbdmanager_instance = SBDManager(bootstrap_context=mock_bootstrap_ctx)

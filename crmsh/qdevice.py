@@ -42,16 +42,16 @@ def evaluate_qdevice_quorum_effect(mode):
     to calculate after adding/removing qdevice, whether cluster has quorum
     return different policy
     """
-    quorum_votes_dict = utils.get_quorum_votes_dict()
-    expected_votes = int(quorum_votes_dict["Expected"])
-    actual_votes = int(quorum_votes_dict["Total"])
+    quorum_info = corosync.query_quorum_info()
+    expected_votes = quorum_info.expected_votes
+    actual_votes = quorum_info.total_votes
     if mode == QDEVICE_ADD:
         expected_votes += 1
     elif mode == QDEVICE_REMOVE:
         actual_votes -= 1
     diskless_sbd = sbd.SBDUtils.is_using_diskless_sbd()
 
-    if utils.calculate_quorate_status(expected_votes, actual_votes) and not diskless_sbd:
+    if actual_votes * 2 > expected_votes and not diskless_sbd:
         # safe to use reload
         return QdevicePolicy.QDEVICE_RELOAD
     elif xmlutil.CrmMonXMLParser().is_non_stonith_resource_running() and not utils.is_cluster_in_maintenance_mode():
@@ -245,7 +245,9 @@ class QDevice(object):
 
     @staticmethod
     def check_qdevice_tie_breaker(qdevice_tie_breaker, callback: QDeviceValidationCallback):
-        if qdevice_tie_breaker not in ("lowest", "highest") and not utils.valid_nodeid(qdevice_tie_breaker):
+        if qdevice_tie_breaker not in ("lowest", "highest") and not (
+            qdevice_tie_breaker.isdecimal() and int(qdevice_tie_breaker) in corosync.query_runtime_members()
+        ):
             callback.issue(QDeviceValidationCallback.LEVEL_ERROR, "invalid qdevice tie_breaker(lowest/highest/valid_node_id)")
 
     @staticmethod
@@ -351,7 +353,7 @@ class QDevice(object):
 
     def set_cluster_name(self):
         if not self.cluster_name:
-            self.cluster_name = corosync.get_value('totem.cluster_name')
+            self.cluster_name = corosync.CorosyncConfig.load().cluster_name
         if not self.cluster_name:
             raise ValueError("No cluster_name found in {}".format(corosync.conf()))
 
@@ -506,38 +508,34 @@ class QDevice(object):
         """
         Write qdevice attributes to config file
         """
-        inst = corosync.ConfParser()
-        qdevice_config_dict = {
-                "model": "net",
-                "net": {
-                    "tls": self.tls,
-                    "host": self.qnetd_addr,
-                    "port": self.port,
-                    "algorithm": self.algo,
-                    "tie_breaker": self.tie_breaker
-                    }
-                }
-        if self.algo == "ffsplit":
-            # According to man corosync-qdevice, if the algorithm is lms, do not set votes
-            qdevice_config_dict['votes'] = 1
-        inst.set("quorum.device", qdevice_config_dict)
+        cfg = corosync.CorosyncConfig.load()
+        votes = 1 if self.algo == "ffsplit" else None
+        heuristics = None
         if self.cmds:
-            heuristics_dict = {"mode": self.mode}
+            heuristics = {"mode": self.mode}
             for i, cmd in enumerate(self.cmds.strip(';').split(';')):
                 cmd_name = re.sub("[.-]", "_", os.path.basename(cmd.split()[0]))
                 exec_name = "exec_{}{}".format(cmd_name, i)
-                heuristics_dict[exec_name] = cmd
-            inst.set("quorum.device.heuristics", heuristics_dict)
-        inst.save()
+                heuristics[exec_name] = cmd
+        cfg.configure_qdevice(
+            host=self.qnetd_addr,
+            port=self.port,
+            algorithm=self.algo,
+            tie_breaker=self.tie_breaker,
+            tls=self.tls,
+            votes=votes,
+            heuristics=heuristics,
+        )
+        cfg.save()
 
     @staticmethod
     def remove_qdevice_config():
         """
         Remove configuration of qdevice
         """
-        inst = corosync.ConfParser()
-        inst.remove("quorum.device")
-        inst.save()
+        cfg = corosync.CorosyncConfig.load()
+        cfg.remove_qdevice()
+        cfg.save()
 
     @staticmethod
     def remove_qdevice_db(addr_list=[], is_stage=True):
@@ -557,10 +555,11 @@ class QDevice(object):
         """
         Remove this cluster related .crq and .crt files on qnetd
         """
-        if not corosync.is_qdevice_configured():
+        cfg = corosync.CorosyncConfig.load()
+        if not cfg.is_qdevice_configured():
             return
-        qnetd_host = corosync.get_value('quorum.device.net.host')
-        cluster_name = corosync.get_value('totem.cluster_name')
+        qnetd_host = cfg.qdevice_host
+        cluster_name = cfg.cluster_name
         cls_inst = cls(qnetd_host, cluster_name=cluster_name)
         shell = sh.cluster_shell()
         cmd = "test -f {crt_file} && rm -f {crt_file}".format(crt_file=shlex.quote(cls_inst.qnetd_cluster_crt_on_qnetd))
@@ -663,7 +662,7 @@ class QDevice(object):
 
         if self.qdevice_reload_policy == QdevicePolicy.QDEVICE_RELOAD:
             logger.info("Reloading cluster configuration before starting corosync-qdevice.service")
-            sh.cluster_shell().get_stdout_or_raise_error("corosync-cfgtool -R")
+            corosync.reload()
             logger.info("Starting corosync-qdevice.service in cluster")
             utils.cluster_run_cmd("systemctl restart corosync-qdevice")
         elif self.qdevice_reload_policy == QdevicePolicy.QDEVICE_RESTART:
@@ -695,7 +694,9 @@ class QDevice(object):
         self.write_qdevice_config()
         if self.is_stage:
             with logger_utils.status_long("Updating and syncing qdevice configuration"):
-                corosync.configure_two_node(qdevice_adding=True)
+                cfg = corosync.CorosyncConfig.load()
+                cfg.sync_two_node()
+                cfg.save()
                 bootstrap.sync_path(corosync.conf())
 
     @staticmethod
@@ -706,7 +707,7 @@ class QDevice(object):
         out = sh.cluster_shell().get_stdout_or_raise_error("corosync-quorumtool -s", success_exit_status={0, 2})
         res = re.search(r'\s+0\s+0\s+Qdevice', out)
         if res:
-            qnetd_host = corosync.get_value('quorum.device.net.host')
+            qnetd_host = corosync.CorosyncConfig.load().qdevice_host
             logger.warning("Qdevice's vote is 0, which simply means Qdevice can't talk to Qnetd({}) for various reasons.".format(qnetd_host))
 
     @staticmethod

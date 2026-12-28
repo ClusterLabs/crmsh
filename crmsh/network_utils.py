@@ -420,7 +420,7 @@ class BootstrapValidation(object):
 def get_cluster_node_ips(node: str) -> list[str]:
     """
     Get all IP addresses of the target node remotely.
-    If it fails, fall back to utils.get_iplist_from_name(node).
+    Returns [] if querying the remote node fails.
     """
     rc, out, err = sh.cluster_shell().get_rc_stdout_stderr_without_input(node, "ip -j addr show")
     if rc == 0:
@@ -434,8 +434,7 @@ def get_cluster_node_ips(node: str) -> list[str]:
         except Exception as e:
             logger.warning("Failed to parse ip output from node {}: {}".format(node, e))
 
-    from . import utils
-    return utils.get_iplist_from_name(node)
+    return []
 
 
 class FirewallManager:

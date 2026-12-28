@@ -306,14 +306,14 @@ def step_impl(context, addr):
 
 @then('Cluster is using "{transport_type}" transport mode')
 def step_impl(context, transport_type):
-    assert corosync.get_value('totem.transport') == transport_type
+    assert corosync.CorosyncConfig.load().transport == transport_type
     _, out, _ = run_command(context, 'corosync-cfgtool -s')
     assert re.search(f'transport {transport_type}\n', out) is not None
 
 
 @then('two_node in corosync.conf is "{number}"')
 def step_impl(context, number):
-    assert corosync.get_value('quorum.two_node') == number
+    assert str(int(corosync.CorosyncConfig.load().two_node)) == number
 
 
 @then('Show cluster status on "{addr}"')
@@ -406,15 +406,17 @@ def step_impl(context, cmd):
 
 @then('Corosync working on "{transport_type}" mode')
 def step_impl(context, transport_type):
+    cfg = corosync.CorosyncConfig.load()
     if transport_type == "multicast":
-        assert corosync.get_value("totem.transport") is None
+        assert cfg.dom.get("totem", {}).get("transport") is None
     if transport_type == "unicast":
-        assert_eq("udpu", corosync.get_value("totem.transport"))
+        assert_eq("udpu", cfg.transport)
 
 
 @then('Expected votes will be "{votes}"')
 def step_impl(context, votes):
-    assert_eq(int(votes), int(corosync.get_value("quorum.expected_votes")))
+    expected_votes = corosync.CorosyncConfig.load().dom.get("quorum", {}).get("expected_votes")
+    assert_eq(int(votes), int(expected_votes))
 
 
 @then('Directory "{directory}" created')

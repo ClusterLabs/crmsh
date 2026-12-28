@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 
 from crmsh import sbd
+from crmsh import corosync
 from crmsh import storage_utils
 from crmsh import watchdog
 from crmsh import command
@@ -297,7 +298,7 @@ class SBD(command.UI):
 
     @staticmethod
     def check_sbd_health() -> bool:
-        checker = sbd.SBDConfigChecker()
+        checker = sbd.SBDConfigChecker(corosync.CorosyncConfig.load())
         try:
             check_rc = checker.check_and_fix()
         except sbd.FixAborted as e:
@@ -320,6 +321,7 @@ class SBD(command.UI):
         else:
             timeout_types = self.DISKLESS_TIMEOUT_TYPES
 
+        corosync_cfg = corosync.CorosyncConfig.load()
         for arg in args:
             match = self.PARSE_RE.match(arg)
             if not match:
@@ -331,6 +333,7 @@ class SBD(command.UI):
                     raise self.SyntaxError(f"Invalid timeout value: {value}")
                 min_value = sbd.SBDTimeout.get_timeout_minimum_value(
                     key,
+                    corosync_cfg,
                     diskless=not bool(self.device_list_from_config)
                 )
                 if int(value) < min_value:
@@ -511,7 +514,9 @@ class SBD(command.UI):
         # The new devices may require larger timeouts (e.g. a multipath device
         # added to SCSI ones); initialize all devices once with the expected values
         timeout_dict = self.device_meta_dict_runtime
-        expected_watchdog, expected_msgwait = sbd.SBDTimeout.get_sbd_metadata_expected(all_device_list)
+        expected_watchdog, expected_msgwait = sbd.SBDTimeout.get_sbd_metadata_expected(
+            corosync.CorosyncConfig.load(), all_device_list
+        )
         if expected_watchdog > timeout_dict.get("watchdog", 0) or expected_msgwait > timeout_dict.get("msgwait", 0):
             logger.info("Adjusting sbd msgwait to %d, watchdog timeout to %d", expected_msgwait, expected_watchdog)
             timeout_dict = {"watchdog": expected_watchdog, "msgwait": expected_msgwait}

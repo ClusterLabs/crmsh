@@ -6,6 +6,7 @@ import shutil
 import tempfile
 from datetime import datetime
 from contextlib import contextmanager
+from crmsh import corosync
 from crmsh import utils as crmshutils
 from crmsh import xmlutil
 from crmsh import log
@@ -503,6 +504,13 @@ Fence timeout:     {}
         finally:
             self.un_block()
 
+    @staticmethod
+    def _get_node_corosync_ips(node: str) -> list[str]:
+        nodeid = crmshutils.get_nodeid_from_name(node)
+        if not nodeid or not str(nodeid).isdecimal():
+            return []
+        return corosync.query_runtime_members().get(int(nodeid), [])
+
     def do_block_nft(self):
         """
         Block corosync communication ip using nftables
@@ -511,7 +519,7 @@ Fence timeout:     {}
         peer_ips = []
         for node in self.peer_nodelist:
             self.info("Trying to temporarily block {} communication ip".format(node))
-            peer_ips.extend(crmshutils.get_iplist_from_name(node))
+            peer_ips.extend(self._get_node_corosync_ips(node))
 
         input_rules = "\n".join("    ip saddr {} drop".format(ip) for ip in peer_ips)
         output_rules = "\n".join("    ip daddr {} drop".format(ip) for ip in peer_ips)
@@ -529,7 +537,7 @@ Fence timeout:     {}
         self.peer_nodelist = utils.peer_node_list()
         for node in self.peer_nodelist:
             self.info("Trying to temporarily block {} communication ip".format(node))
-            for ip in crmshutils.get_iplist_from_name(node):
+            for ip in self._get_node_corosync_ips(node):
                 self.shell.get_stdout_stderr(config.BLOCK_IP.format(action="I", peer_ip=ip))
 
     def un_block(self):
@@ -553,7 +561,7 @@ Fence timeout:     {}
         """
         for node in self.peer_nodelist:
             self.info("Trying to recover {} communication ip".format(node))
-            for ip in crmshutils.get_iplist_from_name(node):
+            for ip in self._get_node_corosync_ips(node):
                 self.shell.get_stdout_stderr(config.BLOCK_IP.format(action='D', peer_ip=ip))
 
     def run(self):

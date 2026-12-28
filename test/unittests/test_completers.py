@@ -72,11 +72,9 @@ class TestCommandCompleters(unittest.TestCase):
     def test_corosync_diff_without_cluster(self, mock_nodes):
         self.assertEqual([], ui_corosync.Corosync.do_diff._completer(['diff', '']))
 
-    @mock.patch('crmsh.corosync.LinkManager.load_config_file')
+    @mock.patch('crmsh.corosync.CorosyncConfig.load')
     def test_corosync_link_remove(self, mock_load):
-        mock_load.return_value.links.return_value = [
-            corosync.Link(0, []), None, corosync.Link(2, []),
-        ]
+        mock_load.return_value.links.active_linknumbers.return_value = [0, 2]
         completer = ui_corosync.Link.do_remove._completer
         self.assertEqual(['0', '2'], completer(['remove', '']))
         self.assertEqual([], completer(['remove', '0', '']))
