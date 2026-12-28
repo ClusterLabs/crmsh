@@ -157,3 +157,32 @@ class TestUIResource(unittest.TestCase):
         self.assertTrue(res)
         mock_ext_cmd.assert_called_once_with("crm_resource --ban --resource 'rsc1'  --force")
 
+    @mock.patch('crmsh.utils.ext_cmd', return_value=0)
+    @mock.patch('crmsh.utils.is_name_sane', return_value=True)
+    def test_do_cleanup_default(self, mock_is_sane, mock_ext_cmd):
+        res = self.rsc_mgmt.do_cleanup(self.context, 'rsc1', 'node1')
+        self.assertTrue(res)
+        mock_ext_cmd.assert_called_once_with("crm_resource --cleanup --resource rsc1 --node node1")
+
+    @mock.patch('crmsh.utils.ext_cmd', return_value=0)
+    @mock.patch('crmsh.utils.is_name_sane', return_value=True)
+    def test_do_cleanup_force(self, mock_is_sane, mock_ext_cmd):
+        res = self.rsc_mgmt.do_cleanup(self.context, 'rsc1', 'node1', 'force')
+        self.assertTrue(res)
+        mock_ext_cmd.assert_called_once_with("crm_resource --cleanup --resource rsc1 --node node1 --force")
+
+    def test_do_cleanup_invalid_force(self):
+        with self.assertRaises(ValueError):
+            self.rsc_mgmt.do_cleanup(self.context, 'rsc1', 'node1', 'false')
+
+    @mock.patch('crmsh.utils.ext_cmd', return_value=0)
+    @mock.patch('crmsh.utils.is_name_sane', return_value=True)
+    def test_do_refresh_force(self, mock_is_sane, mock_ext_cmd):
+        res = self.rsc_mgmt.do_refresh(self.context, 'rsc1', 'node1', 'force')
+        self.assertTrue(res)
+        mock_ext_cmd.assert_called_once_with("crm_resource --refresh --resource rsc1 --node node1 --force")
+
+    def test_do_refresh_invalid_force(self):
+        with self.assertRaises(ValueError):
+            self.rsc_mgmt.do_refresh(self.context, 'rsc1', 'node1', 'invalid')
+
