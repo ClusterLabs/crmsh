@@ -384,6 +384,15 @@ class TestCliParser(unittest.TestCase):
         self.assertFalse(out)
 
     @mock.patch('logging.Logger.error')
+    def test_op_invalid_time_value(self, mock_error):
+        for op in ('monitor interval=abc', 'monitor interval=', 'monitor interval=-5',
+                   'monitor interval=10 timeout=abc',
+                   'start timeout=abc', 'stop interval=abc timeout=xyz', 'monitor interval=10abc'):
+            self.assertFalse(self._parse(f'primitive rtest ocf:pacemaker:Dummy op {op}'), op)
+        for op in ('monitor interval=10 timeout=20s', 'monitor interval=PT5S', 'monitor interval=1min timeout=500ms'):
+            self.assertTrue(self._parse(f'primitive rtest ocf:pacemaker:Dummy op {op}'), op)
+
+    @mock.patch('logging.Logger.error')
     def test_acl(self, mock_error):
         out = self._parse('role user-1 error')
         self.assertFalse(out)

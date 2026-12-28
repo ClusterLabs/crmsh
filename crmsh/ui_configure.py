@@ -687,6 +687,10 @@ class CibConfig(command.UI):
         if not rsc:
             context.fatal_error("Object {} not found".format(obj_id))
 
+        if len(other_path_list) > 1 and other_path_list[-1] in ('interval', 'timeout') \
+                and not utils.is_valid_time_value(value):
+            context.fatal_error(f"Invalid {other_path_list[-1]} value '{value}': expected a time duration")
+
         # Use case for: set id.name value
         if len(other_path_list) == 1:
             obj_attr = other_path_list[0]

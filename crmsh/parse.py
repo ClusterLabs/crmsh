@@ -794,8 +794,12 @@ class BaseParser(object):
                 if inst_attrs is not None:
                     self.err(f"Attribute order error: {name} must appear before any instance attribute")
                 value = nvp.get('value')
-                if name in ('interval', 'timeout') and self.auto_add_time_unit:
-                    value = utils.add_time_unit_if_needed(value)
+                if name in ('interval', 'timeout'):
+                    if not utils.is_valid_time_value(value):
+                        self.err(f"Invalid {name} value '{value}': expected a time duration",
+                                 token=f"{name}={value}")
+                    if self.auto_add_time_unit:
+                        value = utils.add_time_unit_if_needed(value)
                 node.set(name, value)
             else:
                 if inst_attrs is None:
