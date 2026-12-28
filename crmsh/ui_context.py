@@ -1,14 +1,19 @@
 # Copyright (C) 2013 Kristoffer Gronlund <kgronlund@suse.com>
 # See COPYING for license information.
 import logging
+import readline
 import shlex
+import shutil
 import sys
+from . import command
+from . import clidisplay
 from . import config
 from . import utils
 from . import options
 from . import ui_utils
 from . import userdir
 from . import constants
+from . import term
 from . import log
 from . import main
 
@@ -18,6 +23,28 @@ logger_utils = log.LoggerUtils(logger)
 
 _NON_FUNCTIONAL_COMMANDS = {'help', 'ls'}
 _NON_FUNCTIONAL_OPTIONS = {'--help', '--help-without-redirect'}
+
+
+def format_matches(matches):
+    """
+    Lay out the completion matches in aligned columns: the required ones
+    in the first line, the others below them, filled top to bottom like
+    readline does. Return no lines if there is no required one.
+    """
+    required = [m for m in matches if m in command.required_completions]
+    optional = [m for m in matches if m not in command.required_completions]
+    if not required:
+        return []
+    col_width = max(len(m) for m in matches) + 2
+    lines = ["".join(m.ljust(col_width) for m in required).rstrip()]
+    if optional:
+        rows = -(-len(optional) // max(1, shutil.get_terminal_size().columns // col_width))
+        lines += [
+            "".join(m.ljust(col_width) for m in optional[r::rows]).rstrip()
+            for r in range(rows)
+        ]
+    return lines
+
 
 class Context(object):
     """
@@ -201,6 +228,17 @@ class Context(object):
         self._rl_line = None
         self._rl_words = []
 
+    def display_matches(self, substitution, matches, longest_match_length):
+        lines = format_matches([m.rstrip() for m in matches])
+        if utils.get_line_buffer():
+            prompt = '   > '
+        elif clidisplay.colors_enabled():
+            prompt = term.render(clidisplay.prompt_noreadline(constants.prompt))
+        else:
+            prompt = constants.prompt
+        print("\n" + "\n".join(lines))
+        print(prompt + readline.get_line_buffer(), end='', flush=True)
+
     def readline_completer(self, text, state):
         import readline
 
@@ -210,6 +248,7 @@ class Context(object):
 
         line = utils.get_line_buffer() + readline.get_line_buffer()
         if line != self._rl_line:
+            command.required_completions.clear()
             try:
                 self._rl_line = line
                 completions = self.complete(line)
@@ -221,6 +260,10 @@ class Context(object):
             except Exception:  # , msg:
                 # logging.exception(msg)
                 self.clear_readline_cache()
+            has_required = any(w in command.required_completions for w in self._rl_words)
+            readline.set_completion_display_matches_hook(
+                self.display_matches if has_required else None
+            )
 
         try:
             ret = self._rl_words[state]
