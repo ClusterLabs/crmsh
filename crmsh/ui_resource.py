@@ -4,6 +4,7 @@
 import logging
 import re
 import shlex
+import typing
 from . import command
 from . import completers as compl
 from . import constants
@@ -231,14 +232,23 @@ class RscMgmt(command.UI):
         'check': "cibsecret check '%s' '%s'",
     }
 
-    def _refresh_cleanup(self, action, rsc, node, force):
+    def _refresh_cleanup(
+        self,
+        action: str,
+        rsc: typing.Optional[str],
+        node: typing.Optional[str],
+        force: typing.Optional[str],
+    ):
         """
         Implements the refresh and cleanup commands.
         """
+        is_force = force == "force"
+        if force is not None and not is_force:
+            raise ValueError(f"Expected 'force', got '{force}'")
         if rsc == "force":
-            rsc, force = None, True
+            rsc, is_force = None, True
         if node == "force":
-            node, force = None, True
+            node, is_force = None, True
         cmd = ["crm_resource", "--" + action]
         if rsc:
             if not utils.is_name_sane(rsc):
@@ -250,7 +260,7 @@ class RscMgmt(command.UI):
                 return False
             cmd.append("--node")
             cmd.append(node)
-        if force:
+        if is_force:
             cmd.append("--force")
         return utils.ext_cmd(" ".join(cmd)) == 0
 
@@ -490,7 +500,13 @@ class RscMgmt(command.UI):
     @command.skill_level('administrator')
     @command.wait
     @command.completers(compl.resources, compl.nodes)
-    def do_cleanup(self, context, rsc=None, node=None, force=False):
+    def do_cleanup(
+        self,
+        context,
+        rsc: typing.Optional[str] = None,
+        node: typing.Optional[str] = None,
+        force: typing.Optional[str] = None,
+    ):
         "usage: cleanup [<rsc>] [<node>] [force]"
         return self._refresh_cleanup("cleanup", rsc, node, force)
 
@@ -643,7 +659,13 @@ class RscMgmt(command.UI):
 
     @command.alias('reprobe')
     @command.completers(compl.resources, compl.nodes)
-    def do_refresh(self, context, rsc=None, node=None, force=False):
+    def do_refresh(
+        self,
+        context,
+        rsc: typing.Optional[str] = None,
+        node: typing.Optional[str] = None,
+        force: typing.Optional[str] = None,
+    ):
         'usage: refresh [<rsc>] [<node>] [force]'
         return self._refresh_cleanup("refresh", rsc, node, force)
 

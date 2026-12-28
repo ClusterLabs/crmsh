@@ -407,20 +407,27 @@ class Corosync(command.UI):
 
     @command.skill_level('administrator')
     @command.completers(completers.call(corosync.get_all_paths))
-    def do_set(self, context, path, value, index: int = 0):
+    def do_set(self, context, path: str, value: str, index: typing.Optional[str] = None):
         """Set a corosync configuration value"""
+        if index is None:
+            idx = 0
+        else:
+            try:
+                idx = int(index)
+            except ValueError:
+                raise ValueError(f'Invalid index "{index}"') from None
         corosync_conf_file = corosync.conf()
         with utils.create_tempfile(dir=os.path.dirname(corosync_conf_file)) as temp_file:
             shutil.copyfile(corosync_conf_file, temp_file)
             cfg = corosync.CorosyncConfig.load(temp_file)
             try:
                 corosync_config_format.DomQuery(cfg.dom).set(
-                    path, value, index=index, list_sections=corosync.COROSYNC_KNOWN_SEC_NAMES_WITH_LIST
+                    path, value, index=idx, list_sections=corosync.COROSYNC_KNOWN_SEC_NAMES_WITH_LIST
                 )
             except KeyError:
                 raise ValueError(f'Invalid path "{path}"') from None
             except IndexError:
-                raise ValueError(f'Index {index} out of range at path "{path}"') from None
+                raise ValueError(f'Index {idx} out of range at path "{path}"') from None
             cfg.save()
             if corosync.is_valid_corosync_conf(temp_file):
                 os.rename(temp_file, corosync_conf_file)

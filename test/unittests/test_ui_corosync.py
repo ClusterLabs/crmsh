@@ -376,3 +376,64 @@ class TestLinkSaveChangedConfig(unittest.TestCase):
 
         self.assertIn('Failed to reload corosync.conf', str(ctx.exception))
         self.assertIn('corosync-cfgtool -R failed: Reload failed', str(ctx.exception))
+
+
+class TestCorosyncDoSet(unittest.TestCase):
+    def setUp(self):
+        self.corosync_ui = ui_corosync.Corosync()
+        self.context = mock.Mock()
+
+    def test_do_set_invalid_index(self):
+        with self.assertRaises(ValueError) as ctx:
+            self.corosync_ui.do_set(self.context, 'totem.token', '1000', 'abc')
+        self.assertEqual('Invalid index "abc"', str(ctx.exception))
+
+    @mock.patch('crmsh.ui_corosync.Corosync._note_for_push')
+    @mock.patch('os.rename')
+    @mock.patch('crmsh.corosync.is_valid_corosync_conf', return_value=True)
+    @mock.patch('crmsh.corosync_config_format.DomQuery')
+    @mock.patch('crmsh.corosync.CorosyncConfig.load')
+    @mock.patch('shutil.copyfile')
+    @mock.patch('crmsh.utils.create_tempfile')
+    @mock.patch('crmsh.corosync.conf', return_value='/etc/corosync/corosync.conf')
+    def test_do_set_str_index_converted_to_int(
+        self, mock_conf, mock_tmp, mock_copy, mock_load, mock_dom_query, mock_valid, mock_rename, mock_note
+    ):
+        mock_tmp.return_value.__enter__.return_value = '/tmp/corosync.conf'
+        mock_cfg = mock.Mock()
+        mock_load.return_value = mock_cfg
+
+        res = self.corosync_ui.do_set(self.context, 'nodelist.node.ring0_addr', '192.0.2.10', '1')
+
+        self.assertTrue(res)
+        mock_dom_query.return_value.set.assert_called_once_with(
+            'nodelist.node.ring0_addr',
+            '192.0.2.10',
+            index=1,
+            list_sections=corosync.COROSYNC_KNOWN_SEC_NAMES_WITH_LIST,
+        )
+
+    @mock.patch('crmsh.ui_corosync.Corosync._note_for_push')
+    @mock.patch('os.rename')
+    @mock.patch('crmsh.corosync.is_valid_corosync_conf', return_value=True)
+    @mock.patch('crmsh.corosync_config_format.DomQuery')
+    @mock.patch('crmsh.corosync.CorosyncConfig.load')
+    @mock.patch('shutil.copyfile')
+    @mock.patch('crmsh.utils.create_tempfile')
+    @mock.patch('crmsh.corosync.conf', return_value='/etc/corosync/corosync.conf')
+    def test_do_set_default_index(
+        self, mock_conf, mock_tmp, mock_copy, mock_load, mock_dom_query, mock_valid, mock_rename, mock_note
+    ):
+        mock_tmp.return_value.__enter__.return_value = '/tmp/corosync.conf'
+        mock_cfg = mock.Mock()
+        mock_load.return_value = mock_cfg
+
+        res = self.corosync_ui.do_set(self.context, 'totem.token', '1000')
+
+        self.assertTrue(res)
+        mock_dom_query.return_value.set.assert_called_once_with(
+            'totem.token',
+            '1000',
+            index=0,
+            list_sections=corosync.COROSYNC_KNOWN_SEC_NAMES_WITH_LIST,
+        )
