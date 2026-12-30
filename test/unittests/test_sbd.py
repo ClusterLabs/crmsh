@@ -862,6 +862,11 @@ class TestSBDConfigChecker(unittest.TestCase):
         self.assertEqual(self.instance_check.manual_issues, [(3, "error"), (4, "error")])
         self.assertTrue(self.instance_check.has_fixable_issue)
 
+        self.instance_check.index_issues = False
+        with self.assertLogs("crmsh.sbd", level="WARNING") as logs:
+            self.instance_check.check_and_fix()
+        self.assertEqual(logs.output[0], "WARNING:crmsh.sbd:fixable warning")
+
     @patch('crmsh.sbd.utils.get_all_configured_deprecated_properties')
     @patch('crmsh.sbd.utils.DeprecatedTermTranslator')
     def test_check_deprecated_property_warning(self, mock_translator, mock_get_deprecated):
