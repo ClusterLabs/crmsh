@@ -1423,7 +1423,7 @@ class TestSBDConfigChecker(unittest.TestCase):
         mock_get_sbd_value_from_config.side_effect = [None, "no"]
         self.assertEqual(self.instance_check._check_sbd_pacemaker_in_sysconfig(), sbd.CheckResult.WARNING)
         self.mock_quiet_logger_warning.assert_any_call(
-            "In %s, SBD_PACEMAKER is set to %s, please set it to yes or true",
+            "In %s, SBD_PACEMAKER is set to %s, please set it to yes",
             sbd.SBDManager.SYSCONFIG_SBD, "no"
         )
 
@@ -1451,12 +1451,72 @@ class TestSBDConfigChecker(unittest.TestCase):
             sbd.SBDManager.SYSCONFIG_SBD
         )
 
+    @patch('crmsh.sbd.SBDUtils.get_sbd_value_from_config')
+    def test_check_sbd_pacemaker_in_sysconfig_diskless_error(self, mock_get_sbd_value_from_config):
+        self.instance_check.sbd_timeout.disk_based = False
+        mock_get_sbd_value_from_config.side_effect = [None, "no"]
+        self.assertEqual(self.instance_check._check_sbd_pacemaker_in_sysconfig(), sbd.CheckResult.ERROR)
+        self.mock_quiet_logger_error.assert_called_once_with(
+            "It's required that SBD_PACEMAKER is set to yes in %s for diskless SBD, now is %s",
+            sbd.SBDManager.SYSCONFIG_SBD, "no"
+        )
+        self.mock_quiet_logger_warning.assert_not_called()
+
+    @patch('crmsh.sbd.SBDUtils.get_sbd_value_from_config')
+    def test_check_sbd_pacemaker_in_sysconfig_diskless_sbd_opts_pp_error(self, mock_get_sbd_value_from_config):
+        self.instance_check.sbd_timeout.disk_based = False
+        mock_get_sbd_value_from_config.return_value = "-S 1 -PP"
+        self.assertEqual(self.instance_check._check_sbd_pacemaker_in_sysconfig(), sbd.CheckResult.ERROR)
+        self.mock_quiet_logger_error.assert_called_once_with(
+            "It's required that SBD_PACEMAKER is enabled for diskless SBD, now is disabled by -PP in SBD_OPTS of %s",
+            sbd.SBDManager.SYSCONFIG_SBD
+        )
+
+    @patch('crmsh.sbd.SBDUtils.get_sbd_value_from_config')
+    def test_check_sbd_pacemaker_in_sysconfig_diskless_enabled(self, mock_get_sbd_value_from_config):
+        self.instance_check.sbd_timeout.disk_based = False
+        mock_get_sbd_value_from_config.side_effect = [None, "yes"]
+        self.assertEqual(self.instance_check._check_sbd_pacemaker_in_sysconfig(), sbd.CheckResult.SUCCESS)
+        self.mock_quiet_logger_error.assert_not_called()
+
     def test_check_and_fix_items_sbd_pacemaker_not_fixed(self):
         self.fake_get_current_terms(self.instance_check)
         items = {item[0]: item for item in self.instance_check._check_and_fix_items()}
-        _, check_method, fix_method, _, _ = items["SBD_PACEMAKER"]
+        _, check_method, fix_method, ssh_required, _ = items["SBD_PACEMAKER"]
         self.assertEqual(check_method, self.instance_check._check_sbd_pacemaker_in_sysconfig)
         self.assertIsNone(fix_method)
+        self.assertFalse(ssh_required)
+
+    def test_check_and_fix_items_sbd_pacemaker_fixed_for_diskless(self):
+        self.fake_get_current_terms(self.instance_check)
+        self.instance_check.sbd_timeout.disk_based = False
+        items = {item[0]: item for item in self.instance_check._check_and_fix_items()}
+        _, _, fix_method, ssh_required, _ = items["SBD_PACEMAKER"]
+        self.assertEqual(fix_method, self.instance_check._fix_sbd_pacemaker)
+        self.assertTrue(ssh_required)
+
+    @patch('crmsh.sbd.SBDConfigChecker._fix_sbd_sync_resource_startup')
+    @patch('crmsh.sbd.SBDManager.update_sbd_configuration')
+    @patch('crmsh.sbd.SBDUtils.get_sbd_value_from_config')
+    @patch('crmsh.sbd.SBDUtils.get_sbd_opts_list')
+    def test_fix_sbd_pacemaker(self, mock_get_sbd_opts_list, mock_get_value, mock_update, mock_fix_sync):
+        mock_get_sbd_opts_list.return_value = ["-S", "1"]
+        for sync_value, fix_sync_expected in ((None, False), ("yes", False), ("no", True)):
+            with self.subTest(sync_value=sync_value):
+                mock_get_value.return_value = sync_value
+                mock_update.reset_mock()
+                mock_fix_sync.reset_mock()
+                self.instance_check._fix_sbd_pacemaker()
+                mock_update.assert_called_once_with({"SBD_PACEMAKER": "yes"})
+                self.assertEqual(mock_fix_sync.called, fix_sync_expected)
+
+    @patch('crmsh.sbd.SBDConfigChecker._fix_sbd_sync_resource_startup')
+    @patch('crmsh.sbd.SBDManager.update_sbd_configuration')
+    @patch('crmsh.sbd.SBDUtils.get_sbd_opts_list')
+    def test_fix_sbd_pacemaker_remove_pp(self, mock_get_sbd_opts_list, mock_update, mock_fix_sync):
+        mock_get_sbd_opts_list.return_value = ["-C", "10", "-PP", "-Z"]
+        self.instance_check._fix_sbd_pacemaker()
+        mock_update.assert_called_once_with({"SBD_PACEMAKER": "yes", "SBD_OPTS": "-C 10 -Z"})
 
     def test_check_and_fix_items_sync_resource_startup_first(self):
         self.fake_get_current_terms(self.instance_check)
@@ -1489,6 +1549,24 @@ class TestSBDConfigChecker(unittest.TestCase):
                 mock_get_sbd_value_from_config.return_value = value
                 self.assertEqual(self.instance_check._check_sbd_sync_resource_startup(), expected)
 
+    @patch('crmsh.sbd.SBDManager.update_sbd_configuration')
+    @patch('crmsh.sbd.SBDUtils.get_sbd_value_from_config')
+    def test_fix_diskless_sbd_pacemaker_disabled(self, mock_get_value, mock_update):
+        self.fake_get_current_terms(self.instance_fix)
+        self.instance_fix.sbd_timeout.disk_based = False
+        for sync_value in ("yes", "no"):
+            with self.subTest(sync_value=sync_value):
+                config = {"SBD_PACEMAKER": "no", "SBD_SYNC_RESOURCE_STARTUP": sync_value}
+                mock_get_value.side_effect = config.get
+                mock_update.side_effect = config.update
+                items = {item[0]: item for item in self.instance_fix._check_and_fix_items()}
+                _, check_sync, _, _, _ = items["SBD_SYNC_RESOURCE_STARTUP"]
+                self.assertEqual(check_sync(), sbd.CheckResult.SUCCESS)
+                _, check_pacemaker, fix_pacemaker, _, _ = items["SBD_PACEMAKER"]
+                self.assertEqual(check_pacemaker(), sbd.CheckResult.ERROR)
+                fix_pacemaker()
+                self.assertEqual(config, {"SBD_PACEMAKER": "yes", "SBD_SYNC_RESOURCE_STARTUP": "yes"})
+
     @patch('crmsh.sbd.SBDUtils.get_sbd_value_from_config', new=Mock(return_value="yes"))
     @patch('crmsh.sbd.SBDUtils.is_sbd_pacemaker_enabled', new=Mock(return_value=False))
     def test_check_sbd_sync_resource_startup_error_message(self):
@@ -1508,19 +1586,14 @@ class TestSBDConfigChecker(unittest.TestCase):
             sbd.SBDManager.SYSCONFIG_SBD, "no"
         )
 
-    @patch('logging.Logger.info')
     @patch('crmsh.sbd.SBDManager.update_sbd_configuration')
     @patch('crmsh.sbd.SBDUtils.is_sbd_pacemaker_enabled')
-    def test_fix_sbd_sync_resource_startup(self, mock_is_pacemaker_enabled, mock_update_sbd_configuration, mock_logger_info):
+    def test_fix_sbd_sync_resource_startup(self, mock_is_pacemaker_enabled, mock_update_sbd_configuration):
         for pacemaker_enabled, expected in ((True, "yes"), (False, "no")):
             with self.subTest(pacemaker_enabled=pacemaker_enabled):
                 mock_is_pacemaker_enabled.return_value = pacemaker_enabled
                 mock_update_sbd_configuration.reset_mock()
-                mock_logger_info.reset_mock()
                 self.instance_fix._fix_sbd_sync_resource_startup()
-                mock_logger_info.assert_called_once_with(
-                    "Setting SBD_SYNC_RESOURCE_STARTUP in %s to %s", sbd.SBDManager.SYSCONFIG_SBD, expected
-                )
                 mock_update_sbd_configuration.assert_called_once_with({"SBD_SYNC_RESOURCE_STARTUP": expected})
 
     def test_check_fence_sbd_diskless(self):

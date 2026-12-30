@@ -339,6 +339,7 @@ failures.
 `SBD_PACEMAKER`::
   In `/etc/sysconfig/sbd`, the default is yes. Option `-P` in `SBD_OPTS`
   enables it and `-PP` disables it, overriding `SBD_PACEMAKER`.
+  It must be enabled for diskless SBD.
 
 `multipath.max_polling_interval`, `multipath.checker_timeout`::
   Obtained from `multipath -T`. `checker_timeout` defaults to the SCSI
