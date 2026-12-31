@@ -10,7 +10,7 @@ env:
   PACKAGE_NAME: crmsh
   CONTAINER_IMAGE: nyang23/obs-continuous-delivery:latest
   OBS_USER: ${{ secrets.OBS_USER }}
-  OBS_PASS: ${{ secrets.OBS_PASS }}
+  OBS_SSH_KEY: ${{ secrets.GH_ACTION_DELIVERY_KEY }}
   OBS_PROJECT: network:ha-clustering:Unstable
   TARGET_PROJECT: network:ha-clustering:Factory
 
@@ -31,7 +31,7 @@ jobs:
         docker pull "${CONTAINER_IMAGE}"
         docker run -t -v "$(pwd)":/package:ro \
           -e OBS_USER=$OBS_USER \
-          -e OBS_PASS=$OBS_PASS \
+          -e OBS_SSH_KEY="$OBS_SSH_KEY" \
           -e OBS_PROJECT=$OBS_PROJECT \
           -e PACKAGE_NAME=$PACKAGE_NAME \
           "${CONTAINER_IMAGE}" \
@@ -48,7 +48,7 @@ jobs:
         docker pull "${CONTAINER_IMAGE}"
         docker run -t \
           -e OBS_USER=$OBS_USER \
-          -e OBS_PASS=$OBS_PASS \
+          -e OBS_SSH_KEY="$OBS_SSH_KEY" \
           -e OBS_PROJECT=$OBS_PROJECT \
           -e PACKAGE_NAME=$PACKAGE_NAME \
           -e TARGET_PROJECT=$TARGET_PROJECT \
