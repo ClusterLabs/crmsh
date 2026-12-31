@@ -314,6 +314,17 @@ class TestMultipathInspector(unittest.TestCase):
         assert inspector._device_info.root_backing_device == "sda"
         assert inspector._device_info.under_multipath is True
 
+    def test_get_multipath_name_of_symlink(self):
+        """Test _get_multipath_name reads the dm name of the node the path points to"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "dm-2/dm").mkdir(parents=True)
+            (root / "dm-2/dm/name").write_text("mpatha-part5\n")
+            (root / "by-id-link").symlink_to(root / "dm-2")
+            with mock.patch.object(storage_utils.MultipathInspector, "SYSFS_BLOCK", root):
+                name = storage_utils.MultipathInspector._get_multipath_name(str(root / "by-id-link"))
+        self.assertEqual(name, "mpatha")
+
     def test_get_root_backing_device(self):
         """Test _get_root_backing_device walks partitions and nested slaves down to sdX"""
         with tempfile.TemporaryDirectory() as tmp:

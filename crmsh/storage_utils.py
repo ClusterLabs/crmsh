@@ -251,9 +251,17 @@ class MultipathInspector:
         self._multipath_mapping = mapping
         return mapping
 
-    @staticmethod
-    def _get_multipath_name(dev: str) -> str:
-        return re.sub(r"-part\d+$", "", Path(dev).name)
+    @classmethod
+    def _get_multipath_name(cls, dev: str) -> str:
+        """
+        Get the multipath map name of dev, which might be any path to it,
+        e.g. a /dev/disk/by-id/ symlink or /dev/dm-N.
+        """
+        name = Path(dev).resolve().name
+        dm_name = cls.SYSFS_BLOCK / name / "dm" / "name"
+        if dm_name.exists():
+            name = dm_name.read_text().strip()
+        return re.sub(r"-part\d+$", "", name)
 
     def _is_multipath_device(self, dev: str) -> bool:
         return self._get_multipath_name(dev) in self._get_multipath_mapping().values()
