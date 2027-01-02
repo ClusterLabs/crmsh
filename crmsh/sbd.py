@@ -731,10 +731,12 @@ class IssueIndexFilter(logging.Filter):
 
 class SBDConfigChecker:
 
-    def __init__(self, corosync_cfg: corosync.CorosyncConfig, quiet=False, fix=False):
+    def __init__(self, corosync_cfg: corosync.CorosyncConfig, quiet=False, fix=False, index_issues=True):
         self.corosync_cfg = corosync_cfg
         self.quiet = quiet
         self.fix = fix
+        # disable when the caller does not report the issue summary by index
+        self.index_issues = index_issues
         # set by check_and_fix when a failed check has a fix method
         self.has_fixable_issue = False
         # (index, "error" or "warning") of the issues, which can or cannot be fixed by --fix
@@ -997,7 +999,8 @@ class SBDConfigChecker:
                 self.sbd_timeout.quiet = False
             issue_count = len(self._issue_index_filter.issues)
             self._issue_index_filter.index_warnings = fix_method is not None
-            logger.addFilter(self._issue_index_filter)
+            if self.index_issues:
+                logger.addFilter(self._issue_index_filter)
             try:
                 check_res = check_method()
             finally:

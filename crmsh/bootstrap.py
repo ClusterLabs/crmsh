@@ -2821,7 +2821,7 @@ def adjust_properties(corosync_cfg: corosync.CorosyncConfig):
                 corosync.conf(),
             )
     if service_manager.service_is_active(constants.SBD_SERVICE):
-        sbd.SBDConfigChecker(corosync_cfg, quiet=True, fix=True).check_and_fix()
+        sbd.SBDConfigChecker(corosync_cfg, quiet=True, fix=True, index_issues=False).check_and_fix()
     else:
         adjust_pcmk_delay_max(is_two_node)
         adjust_fencing_timeout()
